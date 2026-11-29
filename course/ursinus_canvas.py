@@ -50,6 +50,7 @@ DUE_DATE_FORMAT = "%Y%m%dT%H%M%SZ"
 # place on the syllabus web page - only the Canvas module placement changes.
 MODULE_TAG_RESOURCE = "resource"
 MODULE_TAG_OVERARCHING = "overarching"
+MODULE_TAG_CATEGORY = "category"   # additional_links categories, after the class days
 MODULE_NAME_RESOURCE = "Resources"
 MODULE_NAME_OVERARCHING = "Overarching Class Participation Activities"
 
@@ -1236,6 +1237,24 @@ def plan_modules(postdict, homepage, lia_base):
                    'source': reading, 'link': rlink},
                   tagged_modules.get(get_module_tag(reading), module))
 
+    # Optional additional_links front matter: one published module per category, after the
+    # last class-day module, one ExternalUrl item per link in list order. A syllabus without
+    # the key plans exactly what it did before.
+    for category in (postdict.get('additional_links') or []):
+        cname = str((category or {}).get('name') or "").strip()
+        if not cname:
+            continue
+        module = {'name': cname, 'position': moduleidx, 'published': True, 'tag': MODULE_TAG_CATEGORY,
+                  'date': None, 'items': []}
+        modules.append(module)
+        moduleidx = moduleidx + 1
+        for link in (category.get('items') or []):
+            if not link or not link.get('link'):
+                continue
+            module['items'].append(
+                {'kind': 'category_link',
+                 'payload': link_module_item(link.get('title') or link['link'], link['link'], homepage)})
+
     return {'modules': modules, 'sessions': sessions}
 
 def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
@@ -1334,7 +1353,7 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
 
     # Standing modules for tagged items, positioned above the first class day.
     # They are only created when something will actually go in them.
-    standing = [m for m in plan['modules'] if m['tag'] is not None]
+    standing = [m for m in plan['modules'] if m['tag'] is not None and m['tag'] != MODULE_TAG_CATEGORY]
     for planned in standing:
         inputdict = {}
         inputdict['name'] = planned['name']
@@ -1593,6 +1612,17 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                     quiz = edit_quiz(quiz, inputdict) # we'll move the quiz if needed into the right assignment group with other assignments, once the groups are created 
                 else:
                     print("Warning: quiz " + quiz_name + " not found.")
+
+    # additional_links categories: modules after the last class day, links in list order
+    for planned in plan['modules']:
+        if planned['tag'] != MODULE_TAG_CATEGORY:
+            continue
+        inputdict = {}
+        inputdict['name'] = planned['name']
+        inputdict['published'] = planned['published']
+        created[planned['position']] = create_module(course, inputdict, planned['position'])
+        for entry in planned['items']:
+            add_module_item(created[planned['position']], dict(entry['payload']))
 
     # https://canvas.instructure.com/doc/api/late_policy.html
     printlog("Writing Late Policy...")
