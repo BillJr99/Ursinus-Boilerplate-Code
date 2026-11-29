@@ -2955,6 +2955,9 @@ def compare_items(diff, module, live_name, want, wants, suggest_only=False):
         detail = _text(getattr(item, "external_url", None)) or kind
         diff.note("%s in %s is not an item the syllabus files there (%s)."
                   % (yaml_quote(canvas._label(item)), yaml_quote(live_name), detail))
+        warn("UNMANAGED item %s in %s (%s): not produced by the syllabus; only a "
+             "commented item.remove is suggested" % (yaml_quote(canvas._label(item)),
+                                                      yaml_quote(live_name), detail))
         diff.add(op_lines("item.remove", [("module", live_name), ("title", canvas._label(item))]),
                  comment_out=True)
 

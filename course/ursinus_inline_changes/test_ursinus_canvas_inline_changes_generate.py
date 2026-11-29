@@ -298,6 +298,34 @@ class GenerateModulesTests(unittest.TestCase):
         self.assertEqual(self.suggestions(text), ["#   - op: item.remove"])
         self.assertIn('#     title: "Bonus"', text)
 
+    def test_unmanaged_hand_added_item_is_reported_on_stderr_not_removed(self):
+        self.module(INTRO).create_module_item({"title": "Bonus", "type": "ExternalUrl",
+                                               "external_url": "https://example.org/x",
+                                               "published": True})
+        text, ops = self.generate()
+        self.assertEqual(ops, [])
+        self.assertIn("UNMANAGED item", self.stderr)
+        self.assertIn("Bonus", self.stderr)
+        self.assertEqual(self.suggestions(text), ["#   - op: item.remove"])
+
+    def test_removed_reading_is_added_back_and_renamed_reading_is_renamed(self):
+        self.module(INTRO).entries.remove(self.item(INTRO, "Chapter 1"))
+        self.item(RECURSION, "Chapter 2").title = "Ch 2 old"
+        _, ops = self.generate()
+        self.assertEqual([o["op"] for o in ops], ["item.add", "item.update"])
+        self.assertEqual(ops[0]["title"], "Chapter 1")
+        self.assertEqual(ops[1]["rename"], "Chapter 2")
+
+    def test_reading_in_the_wrong_module_is_add_plus_commented_remove(self):
+        reading = self.item(RECURSION, "Chapter 2")
+        self.module(RECURSION).entries.remove(reading)
+        self.module(INTRO).entries.append(reading)
+        text, ops = self.generate()
+        self.assertEqual([(o["op"], o["module"], o["title"]) for o in ops],
+                         [("item.add", RECURSION, "Chapter 2")])
+        self.assertEqual(self.suggestions(text), ["#   - op: item.remove"])
+        self.assertIn("UNMANAGED item", self.stderr)
+
     def test_extra_live_module_is_only_a_commented_delete(self):
         self.course.modules.append(FakeModule("Fri, Aug 28, 2026 - Extra", True))
         text, ops = self.generate()
