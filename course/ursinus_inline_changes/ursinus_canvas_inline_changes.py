@@ -268,6 +268,11 @@ host case, trailing slash, percent-encoding). Then:
                                     (position left off, so it appends, when an
                                     assignment op in the document touches the module)
     item title or new_tab drifted   item.update rename / new_tab (id, position kept)
+    note reworded (SubHeader)       item.update rename when exactly one unclaimed live note
+                                    in the module is a near duplicate (text edited, ratio
+                                    0.8 or more, or one extends the other); never across
+                                    modules or types; two candidates fall back to item.add
+                                    plus a commented item.remove for the old wording
     item url drifted                item.update url; all commented instead when more
                                     than five drift or the live links do not start
                                     with course_homepage (pass --homepage)
@@ -326,6 +331,7 @@ import os
 import random
 import sys
 import time
+import difflib
 from collections import Counter
 from datetime import datetime, timedelta
 from urllib import parse, request
@@ -2696,6 +2702,27 @@ def compare_modules(canvas, plan, live_assignments, created, moved):
     return diff.active, diff.suggested, diff.counts
 
 
+NEAR_DUPLICATE_RATIO = 0.8
+
+
+def _fold_note(text):
+    """A note title reduced for comparison: lower case, words only, single spaces."""
+    return " ".join("".join(c if c.isalnum() else " " for c in _text(text).lower()).split())
+
+
+def near_duplicate_notes(a, b):
+    """True when two SubHeader titles are one note worded twice: the same text once
+    edited (difflib ratio of 0.8 or more on the folded text), or one folded text
+    extending the other (a 20 character or longer one found inside the other)."""
+    a, b = _fold_note(a), _fold_note(b)
+    if not a or not b:
+        return False
+    short, long_ = sorted((a, b), key=len)
+    if len(short) >= 20 and short in long_:
+        return True
+    return difflib.SequenceMatcher(None, a, b).ratio() >= NEAR_DUPLICATE_RATIO
+
+
 def item_is_addable(entry):
     """False for a planned link with no url (an info: key present but empty)."""
     payload = entry["payload"]
@@ -2769,6 +2796,23 @@ def compare_items(diff, module, live_name, want, wants, suggest_only=False):
             continue
         claim(index, free(lambda i: getattr(i, "type", None) == "ExternalUrl"
                           and normalize_url(getattr(i, "external_url", None)) == url))
+
+    # Then a note (SubHeader) reworded: one planned note with no live match and exactly one
+    # unclaimed live note in this module that is a near duplicate of it, and of no other
+    # planned note. It is the same note edited, so it is retitled in place below (an
+    # item.update rename) rather than added next to its old wording and left unaccounted.
+    # Two candidates either way is ambiguous and falls back to an add plus a suggestion.
+    open_notes = [i for i, e in enumerate(wants)
+                  if i not in pairs and e["kind"] != "assignment"
+                  and e["payload"]["type"] == "SubHeader"]
+    for index in open_notes:
+        title = wants[index]["payload"]["title"]
+        found = [i for i in live if id(i) not in used and getattr(i, "type", None) == "SubHeader"
+                 and near_duplicate_notes(canvas._label(i), title)]
+        rivals = [k for k in open_notes if k != index and found
+                  and near_duplicate_notes(canvas._label(found[0]), wants[k]["payload"]["title"])]
+        if len(found) == 1 and not rivals:
+            claim(index, found[0])
 
     titles = Counter(_text(canvas._label(i)) for i in live)
     home = normalize_url(addslash(diff.homepage)) if diff.homepage else ""

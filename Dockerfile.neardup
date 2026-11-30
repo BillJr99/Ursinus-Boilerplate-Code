@@ -1,0 +1,2 @@
+FROM python:3.12-slim
+RUN pip install -q canvasapi python-frontmatter pytz requests PyYAML python-dateutil pytest pyflakes

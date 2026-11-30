@@ -657,6 +657,69 @@ class GenerateModulesTests(unittest.TestCase):
         self.assertNotIn("position", ops[1])
         self.assertIn("so this is appended", text)
 
+    # -- near-duplicate notes are retitled in place ------------------------------
+
+    def note(self, module, title):
+        return self.module(module).create_module_item({"title": title, "type": "SubHeader",
+                                                       "published": True})
+
+    def test_reworded_note_is_one_rename_not_an_add_plus_unaccounted(self):
+        new = ("Preview of the Essay 2 Assignment Sheet and Sample Student Essays; in-class "
+               "brainstorming workshop.  The assignment sheet is formally handed out Thursday")
+        old = "Essay 2 Assignment Sheet and Sample Student Essays; in-class brainstorming workshop"
+        self.deploy(SYLLABUS.replace("      - rtitle: Think about it\n",
+                                     "      - rtitle: Think about it\n      - rtitle: %s\n" % new.replace(":", "")))
+        self.item(INTRO, "Think about it")
+        entry = self.item(INTRO, new.replace(":", ""))
+        entry.title = old
+        text, ops = self.generate()
+        self.assertEqual(ops, [{"op": "item.update", "module": INTRO, "title": old,
+                                "rename": new}])
+        self.assertEqual(self.suggestions(text), [])
+        self.assertNotIn("UNMANAGED", self.stderr)
+
+    def test_note_with_one_changed_date_is_one_rename(self):
+        want = "Read God Is Red before your first draft is due on 12/3."
+        self.deploy(SYLLABUS.replace("      - rtitle: Think about it\n",
+                                     "      - rtitle: Think about it\n      - rtitle: %s\n" % want))
+        self.item(INTRO, want).title = "Read God Is Red before your first draft is due on 12/1."
+        text, ops = self.generate()
+        self.assertEqual([(o["op"], o["rename"]) for o in ops], [("item.update", want)])
+        self.assertEqual(self.suggestions(text), [])
+
+    def test_unrelated_note_is_still_an_add_and_an_unaccounted_suggestion(self):
+        self.item(INTRO, "Think about it").title = "Bring a laptop and a charger to the lab"
+        text, ops = self.generate()
+        self.assertEqual([o["op"] for o in ops], ["item.add"])
+        self.assertEqual(self.suggestions(text), ["#   - op: item.remove"])
+
+    def test_two_near_duplicate_candidates_fall_back_to_add_plus_suggestion(self):
+        want = "Read God Is Red before your first draft is due on 12/3."
+        self.deploy(SYLLABUS.replace("      - rtitle: Think about it\n",
+                                     "      - rtitle: Think about it\n      - rtitle: %s\n" % want))
+        self.item(INTRO, want).title = "Read God Is Red before your first draft is due on 12/1."
+        self.note(INTRO, "Read God Is Red before your first draft is due on 12/2.")
+        text, ops = self.generate()
+        self.assertEqual([o["op"] for o in ops], ["item.add"])
+        self.assertEqual(len(self.suggestions(text)), 2)
+
+    def test_near_duplicate_in_another_module_is_never_matched(self):
+        want = "Read God Is Red before your first draft is due on 12/3."
+        self.deploy(SYLLABUS.replace("      - rtitle: Think about it\n",
+                                     "      - rtitle: Think about it\n      - rtitle: %s\n" % want))
+        item = self.item(INTRO, want)
+        self.module(INTRO).entries.remove(item)
+        self.note(RECURSION, "Read God Is Red before your first draft is due on 12/1.")
+        _, ops = self.generate()
+        self.assertEqual([(o["op"], o["module"]) for o in ops], [("item.add", INTRO)])
+
+    def test_near_duplicate_notes_rule(self):
+        near = changes.near_duplicate_notes
+        self.assertTrue(near("Due on 12/1 for everyone in class", "Due on 12/3 for everyone in class"))
+        self.assertTrue(near("Sample essays and workshop", "Sample essays and workshop today, in class"))
+        self.assertFalse(near("Bonus", "Bring a laptop"))
+        self.assertFalse(near("", ""))
+
     def test_7_suggestions_only_document_is_block_yaml_and_applies_as_a_no_op(self):
         self.module(INTRO).create_module_item({"title": "Bonus", "type": "SubHeader",
                                                "published": True})
