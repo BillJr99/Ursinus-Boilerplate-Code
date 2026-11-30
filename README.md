@@ -7,6 +7,13 @@ Update with:
 git submodule update --init --recursive  
 git submodule update --remote --merge            
 (automate with a workflow; use https link in .gitmodules file)
+## Continuous integration
+
+`.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
+token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
+test_ursinus_group_assignments.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+or common token pattern is committed.
+
 ## Canvas group assignments
 
 In the syllabus front matter, put `group: true` on the assignment's

@@ -1,0 +1,41 @@
+# Unit tests and a secret scan. No secrets, tokens or network services are used or needed.
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install test dependencies
+        run: python -m pip install pytest pyyaml python-dateutil requests canvasapi tzdata
+      - name: Run unit tests
+        working-directory: course
+        run: python -m pytest -q test_syllabus2ical.py test_ursinus_group_assignments.py ursinus_inline_changes viz/tests
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fail if a private key or common token is committed
+        run: |
+          if git grep -n -I -E -e '-----BEGIN [A-Z ]*PRIVATE KEY' -e 'ghp_[A-Za-z0-9]{30,}' -e 'github_pat_[A-Za-z0-9_]{30,}' -e 'AKIA[0-9A-Z]{16}' -e 'xox[baprs]-[A-Za-z0-9-]{10,}' -e 'sk-[A-Za-z0-9]{32,}' -e 'AIza[0-9A-Za-z_-]{35}' -- . ':!.github/workflows/tests.yml'; then
+            echo "Possible secret committed (matches above)."; exit 1
+          fi
+          echo "No secret patterns found."
