@@ -21,7 +21,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install test dependencies
-        run: python -m pip install pytest pyyaml python-dateutil requests canvasapi tzdata
+        run: python -m pip install pytest pyyaml python-dateutil requests canvasapi tzdata python-frontmatter pytz
       - name: Run unit tests
         working-directory: course
         run: python -m pytest -q test_syllabus2ical.py test_ursinus_group_assignments.py ursinus_inline_changes viz/tests
