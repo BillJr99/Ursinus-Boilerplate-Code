@@ -83,6 +83,7 @@ Operations
     assignment.delete   name (or id)
     rubric.detach       name (or id)                 -- drop the rubric from an assignment
     rubric.replace      name (or id), rubricpath, [points]
+    rubric.delete       id, [title]                  -- delete a course rubric no assignment uses
     group.create        name, [weight], [position]
     group.update        name (or id), [rename], [weight], [position]
     group.delete        name (or id), [move_to]
@@ -235,12 +236,20 @@ back.
 `rubric.replace` and `rubric.detach` report how many rubric assessments exist and
 refuse to run if there are any, unless you pass --force-graded.
 
+`rubric.delete` removes a rubric from the course rubric bank. Deleting an assignment
+in Canvas leaves its rubric behind there, so this is the cleanup for one that was
+left. It takes the rubric `id` (and, optionally, its `title`, which has to match as
+a guard against a mistyped id). The dry run prints `DELETE rubric <id> <title>` and
+refuses to go on if the rubric still has any association (an assignment or anything
+else uses it) or any rubric assessment. Neither is overridable by a flag.
+
 What --generate compares
 ------------------------
 Assignments: due date, points, and the page link in the description, plus a
 commented-out delete for anything in Canvas the syllabus does not name and a
 commented-out rubric replacement for anything whose rubric lives in the
-repository. An assignment being *created* carries the day it is due and the day it
+repository. Course rubrics that no assignment uses (orphans, usually left behind
+by an assignment delete) come out as a commented-out `rubric.delete` each. An assignment being *created* carries the day it is due and the day it
 is handed out, so applying the document files it on the modules page where a full
 deploy would have put it.
 
@@ -299,7 +308,7 @@ Assignment names follow the deploy's rule exactly: a deliverable with " handed o
 anywhere in its title is a module item, and only a case-sensitive trailing " Due"
 comes off the name, so "Lab 1 due" is expected as an assignment named "Lab 1 due".
 
-Every delete, removal, and rubric replacement it emits is commented out and
+Every delete, removal, rubric replacement, and orphan rubric delete it emits is commented out and
 annotated with what it would cost, so a generated document can never destroy
 student work or released content by being piped straight back in.
 
@@ -450,7 +459,7 @@ def get_submission_spec(submissiontypes):
 
 OPS = (
     "assignment.create", "assignment.update", "assignment.due", "assignment.delete",
-    "rubric.detach", "rubric.replace",
+    "rubric.detach", "rubric.replace", "rubric.delete",
     "group.create", "group.update", "group.delete",
     "module.create", "module.update", "module.delete",
     "item.add", "item.remove", "item.update", "item.move",
@@ -1254,6 +1263,46 @@ class Canvas(object):
             "criteria_count": len(data.get("rubric") or []),
         }
 
+    def _get_pages(self, endpoint):
+        """Every item of a paginated Canvas list, following the Link header."""
+        items, url = [], rchop(self.api_url, "/") + endpoint
+        while url:
+            sleep_for_rate_limit()
+            req = request.Request(url, headers={"Authorization": "Bearer %s" % self.api_key})
+            resp = request.urlopen(req)
+            items.extend(json.loads(resp.read().decode("utf-8")) or [])
+            url = None
+            for part in (resp.headers.get("Link") or "").split(","):
+                if 'rel="next"' in part and "<" in part:
+                    url = part.split("<", 1)[1].split(">", 1)[0]
+        return items
+
+    def course_rubrics(self):
+        """The course rubric bank, each rubric with its associations."""
+        return self._get_pages("/api/v1/courses/%s/rubrics?include[]=associations&per_page=100"
+                               % self.course.id)
+
+    def orphan_rubrics(self):
+        """Course rubrics with no association at all: nothing grades with them."""
+        return [r for r in self.course_rubrics() if not (r.get("associations") or [])]
+
+    def rubric_detail(self, rubric_id):
+        """One rubric with its associations and assessments, or None when Canvas has none."""
+        sleep_for_rate_limit()
+        try:
+            raw = self._http("/api/v1/courses/%s/rubrics/%s?include[]=associations"
+                             "&include[]=assessments" % (self.course.id, rubric_id)).read()
+        except Exception as exc:
+            if getattr(exc, "code", None) == 404:
+                return None
+            raise
+        return json.loads(raw.decode("utf-8"))
+
+    def delete_rubric(self, rubric_id):
+        sleep_for_rate_limit()
+        self._http("/api/v1/courses/%s/rubrics/%s" % (self.course.id, rubric_id),
+                   method="DELETE")
+
     def detach_rubric(self, meta):
         if meta.get("association_id"):
             sleep_for_rate_limit()
@@ -1806,6 +1855,35 @@ def plan_operation(canvas, change):
                     done.append("HANDOUT ITEM FAILED (%s)" % exc)
 
             return "; ".join(done)
+
+        return lines, do
+
+    if op == "rubric.delete":
+        rubric_id = change.get("id")
+        if rubric_id in (None, ""):
+            die("op %d (rubric.delete): 'id' is required -- the rubric's id from the "
+                "course rubric bank (--generate lists the orphans)" % change["_index"])
+        detail = canvas.rubric_detail(rubric_id)
+        if detail is None:
+            die("op %d (rubric.delete): no rubric %s in this course" % (change["_index"], rubric_id))
+        title = detail.get("title")
+        if change.get("title") and str(change["title"]).strip() != str(title or "").strip():
+            die("op %d (rubric.delete): rubric %s is titled %r, not %r; refusing"
+                % (change["_index"], rubric_id, title, change["title"]))
+        lines.append("DELETE rubric %s %s" % (rubric_id, title))
+        used = detail.get("associations") or []
+        assessed = detail.get("assessments") or []
+        if used:
+            die("op %d (rubric.delete): rubric %s %r still has %d association(s); "
+                "detach it from its assignment first" % (change["_index"], rubric_id, title, len(used)))
+        if assessed:
+            die("op %d (rubric.delete): rubric %s %r has %d rubric assessment(s); refusing"
+                % (change["_index"], rubric_id, title, len(assessed)))
+        lines.append("  no associations, no assessments")
+
+        def do():
+            canvas.delete_rubric(rubric_id)
+            return "deleted rubric %s %s" % (rubric_id, title)
 
         return lines, do
 
@@ -3219,6 +3297,21 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
             label = "unknown" if count is None else "%d" % count
             print("#   - op: assignment.delete")
             print("#     name: %s   # %s submission(s)" % (yaml_quote(name), label))
+
+    try:
+        stray = canvas.orphan_rubrics()
+    except Exception as exc:
+        warn("could not list the course rubrics, so orphaned rubrics are not suggested: %s" % exc)
+        stray = []
+    if stray:
+        print("# %d course rubric(s) no assignment uses (left behind when an assignment was"
+              % len(stray))
+        print("# deleted). Uncomment to delete from the rubric bank. Each has no association;")
+        print("# the dry run re-checks that and refuses one that has since been used.")
+        for rubric in stray:
+            print("#   - op: rubric.delete")
+            print("#     id: %s   # %s" % (rubric.get("id"), yaml_quote(rubric.get("title") or "")))
+            print("#     title: %s" % yaml_quote(rubric.get("title") or ""))
     return 0
 
 
