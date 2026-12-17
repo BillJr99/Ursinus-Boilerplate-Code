@@ -11,7 +11,7 @@ git submodule update --remote --merge
 
 `.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_attendance_column.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
 ## Syllabus quiz
@@ -148,6 +148,15 @@ python3 code/course/a11y_check.py --site _site
 
 Tests: `course/test_site_checks.py`, made-up pages only. The checks catch what a script can; a WAVE pass in a browser still
 belongs to a course's instructional-design review.
+
+## Attendance column
+
+Every deployed shell keeps Canvas's Roll Call Attendance row as its own gradebook column, and the letter-grade rule for absences in
+the syllabus stays. A syllabus with no `grade_breakdown` category that names attendance gets the row excluded from the final grade
+and unpublished (it is filed under "Attendance (Not Counted)"); a syllabus that names one (any category containing
+"attendance", even at 0%) keeps the row counted under that category. `ursinus_canvas.py` does this on every deploy
+(`reconcile_attendance_grade`); the schedule and inline-change scripts never touch the row, so they cannot undo it. Tests:
+`course/test_attendance_column.py`.
 
 ## First-draft rubrics
 
