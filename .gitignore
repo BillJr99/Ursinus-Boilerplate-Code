@@ -44,3 +44,7 @@ desktop.ini
 
 *.objdump
 .dockrun-out/
+
+# Syllabus quiz answer key: generated at deploy time, never committed (course/syllabus_quiz.py)
+syllabus-quiz*.zip
+*-quiz-key*

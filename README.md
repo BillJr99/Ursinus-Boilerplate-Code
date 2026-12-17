@@ -14,6 +14,18 @@ token, no secrets): the unit tests under `course/` (`cd course && python -m pyte
 test_ursinus_group_assignments.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
+## Syllabus quiz
+
+`course/syllabus_quiz.py` builds the warmup's syllabus quiz from a course's `_pages/syllabus.md` front matter, so the quiz follows the syllabus:
+
+```
+python course/syllabus_quiz.py _pages/syllabus.md --questions quiz-questions.md --qti syllabus-quiz.zip
+```
+
+Every quiz asks four questions: the late penalty per day (`late_penalty_per_period`), when a deliverable closes (`deliverable_lock_days` after the due date, or the last class day), the On-Time Submissions category (10% of the final grade, 1 point off per late item), and that nothing is accepted during final exams week or after the final class meeting.
+
+`--questions` writes the questions with no answers. `--qti` writes a Canvas quiz (QTI 1.2 zip) that carries the answer key. Generate the zip at deploy time and import it into Canvas. Never commit it: `.gitignore` lists `syllabus-quiz*.zip`, and the public repositories hold only the generator and its tests (`course/test_syllabus_quiz.py`, made-up data).
+
 ## Lock dates (deliverable_lock_days)
 
 Set `deliverable_lock_days` in the syllabus front matter, under `info:` (a top-level key also works):
