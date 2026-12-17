@@ -11,7 +11,7 @@ git submodule update --remote --merge
 
 `.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_ursinus_team_formation.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
 ## Syllabus quiz
@@ -130,3 +130,19 @@ by default. To remove memberships, supply a complete active roster mapping,
 review the `--dry-run --prune` plan, and pass its digest to
 `--apply --prune --expected-plan DIGEST`. Existing group objects are retained.
 Run authorized Canvas operations through the institutional Canvas route.
+
+## Team formation
+
+`course/ursinus_team_formation.py` forms project teams from the team survey and writes the `student,group` CSV that
+`ursinus_group_assignments.py --mapping` reads:
+
+```
+python course/ursinus_team_formation.py survey.csv --size 4 --seed 357 --out mapping.csv
+```
+
+The survey CSV has `student` (the Canvas login id), `availability` (windows such as `Mon-18-20;Wed-18-20`), `deadline_style`
+(`early` or `late`) and an optional `group_name` for students who are already placed. Teams are matched on overlapping
+meeting windows and the same deadline style, as the team survey page tells students. The same survey, size and seed
+always give the same teams. Leftover students join existing teams, so no team is more than one larger than `--size`.
+Survey files hold student answers: keep them out of public repositories. Tests use made-up students only
+(`course/test_ursinus_team_formation.py`).
