@@ -88,7 +88,7 @@ and files it in its module, and the inline-changes script changes it with JSON:
 replies unless `--allow-delete-with-submissions` is given. Under `--generate`, a missing discussion becomes a
 `discussion.create`, and drifted dates become `discussion.due`.
 
-A rule for these scripts: when one gains a feature, they all do, and the inline-changes JSON can change it too.
+When one of these scripts gains a feature, the others gain it too, and the inline-changes JSON can change it.
 
 ## Canvas group assignments
 
@@ -146,8 +146,8 @@ python3 code/course/format_check.py
 python3 code/course/a11y_check.py --site _site
 ```
 
-Tests: `course/test_site_checks.py`, made-up pages only. The checks catch what a script can; a WAVE pass in a browser still
-belongs to a course's instructional-design review.
+Tests: `course/test_site_checks.py`, made-up pages only. The checks find only what a script can; a WAVE pass in a browser is
+still part of a course's instructional-design review.
 
 ## First-draft rubrics
 
@@ -166,7 +166,7 @@ The rubric comes from the page's `info.first_draft.rubric` (rows with `descripti
 Ursinus-Boilerplate-Layouts shows the format). Every row counts the same and scores 1, 2 or 3, so N rows are worth 3 times N
 points. `ursinus_canvas.py`, `ursinus_canvas_update_rubrics.py`, `canvas_sync_rubrics.py` and the inline-changes script
 (`rubric.replace` and `assignment.create` take `rubricsection` too) all build the rubric through `course/rubric_levels.py`, so
-they cannot disagree; final rubrics are unchanged. The final rubric should carry a row for how the student used the first-draft
+they always agree; final rubrics are unchanged. The final rubric should carry a row for how the student used the first-draft
 feedback (`format_check.py` warns when it is missing). Tests: `course/test_rubric_levels.py`.
 
 ## Team formation
