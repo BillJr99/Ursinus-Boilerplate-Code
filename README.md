@@ -11,7 +11,7 @@ git submodule update --remote --merge
 
 `.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py test_ursinus_team_formation.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
 ## Syllabus quiz
@@ -130,6 +130,24 @@ by default. To remove memberships, supply a complete active roster mapping,
 review the `--dry-run --prune` plan, and pass its digest to
 `--apply --prune --expected-plan DIGEST`. Existing group objects are retained.
 Run authorized Canvas operations through the institutional Canvas route.
+
+## Format and accessibility checks
+
+Each parent's `site-checks.yml` runs two checks. `course/format_check.py` reads `_pages` against `STYLE.md` (in
+Ursinus-Boilerplate-Layouts): required front matter, no H1 in a page body, no em dashes, no bold in headings, zero padded
+`YYYY/MM/DD` dates, `-` list markers, table header rows, and (as warnings) assignment info keys and heading order.
+`course/a11y_check.py` reads the built `_site` for the failures an automated checker finds without a browser: page language
+and title, image alt text, empty links and buttons, heading levels, form labels, table headers and duplicate ids. Both take
+`--warn-only`, which a parent uses until its pages are converted; remove the flag once the check is clean. Run them by
+hand from a parent's root:
+
+```
+python3 code/course/format_check.py
+python3 code/course/a11y_check.py --site _site
+```
+
+Tests: `course/test_site_checks.py`, made-up pages only. The checks catch what a script can; a WAVE pass in a browser still
+belongs to a course's instructional-design review.
 
 ## Team formation
 

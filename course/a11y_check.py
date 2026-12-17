@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""Static accessibility check of a built Jekyll site (the _site folder).
+
+Usage:
+    python3 code/course/a11y_check.py [--site _site] [--warn-only]
+
+It reads every .html file and reports the WCAG problems that can be found without a browser,
+using only the standard library. It does not replace a WAVE or axe pass in a browser; it
+catches the same automated failures early and in CI.
+
+  lang        <html> has no lang attribute                       (WCAG 3.1.1)
+  title       the page has no <title> text                       (WCAG 2.4.2)
+  img-alt     an <img> has no alt attribute                      (WCAG 1.1.1)
+  link-text   a link or button has no text, label or image alt   (WCAG 2.4.4, 4.1.2)
+  heading     no h1, more than one h1, or a skipped level        (WCAG 1.3.1, 2.4.6)
+  label       a form field has no label, aria-label or title     (WCAG 1.3.1, 3.3.2)
+  th          a table has no <th> header cell                    (WCAG 1.3.1)
+  id          the same id is used twice on a page                (WCAG 4.1.1)
+
+Pages whose names start with "_" and folders named files, assets, code or viz are skipped
+(vendored and generated material). Errors give exit status 1; --warn-only prints them and
+exits 0, which is how a parent runs the check until its pages pass.
+"""
+import argparse
+import os
+import sys
+from html.parser import HTMLParser
+
+SKIP = {"files", "assets", "code", "viz", "node_modules"}
+FIELDS = {"input", "select", "textarea"}
+NO_LABEL_TYPES = {"hidden", "submit", "button", "reset", "image"}
+
+
+class Page(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.problems = []
+        self.lang = False
+        self.title = ""
+        self.in_title = False
+        self.headings = []
+        self.ids = {}
+        self.labels_for = set()
+        self.fields = []
+        self.tables = []
+        self.stack = []  # open links/buttons: [tag, has_text]
+        self.in_label = 0
+
+    def add(self, rule, msg):
+        self.problems.append((self.getpos()[0], rule, msg))
+
+    def handle_starttag(self, tag, attrs):
+        a = dict(attrs)
+        if tag == "html" and a.get("lang"):
+            self.lang = True
+        if tag == "title":
+            self.in_title = True
+        if tag == "img" and "alt" not in a:
+            self.add("img-alt", "image has no alt attribute")
+        if tag == "img" and a.get("alt") and self.stack:
+            self.stack[-1][1] = True
+        if tag in ("a", "button"):
+            labeled = bool(a.get("aria-label") or a.get("title"))
+            if tag == "a" and "href" not in a and "name" in a:
+                labeled = True
+            self.stack.append([tag, labeled, self.getpos()[0]])
+        if len(tag) == 2 and tag[0] == "h" and tag[1] in "123456":
+            self.headings.append((int(tag[1]), self.getpos()[0]))
+        if "id" in a:
+            self.ids[a["id"]] = self.ids.get(a["id"], 0) + 1
+        if tag == "label":
+            self.in_label += 1
+            if a.get("for"):
+                self.labels_for.add(a["for"])
+        if tag in FIELDS and a.get("type", "").lower() not in NO_LABEL_TYPES:
+            labeled = bool(a.get("aria-label") or a.get("aria-labelledby") or a.get("title") or self.in_label)
+            self.fields.append((a.get("id"), labeled, self.getpos()[0]))
+        if tag == "table":
+            self.tables.append([self.getpos()[0], False])
+        if tag == "th" and self.tables:
+            self.tables[-1][1] = True
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.in_title = False
+        if tag == "label" and self.in_label:
+            self.in_label -= 1
+        if tag in ("a", "button") and self.stack and self.stack[-1][0] == tag:
+            _, has_text, line = self.stack.pop()
+            if not has_text:
+                self.problems.append((line, "link-text", f"<{tag}> has no text or label"))
+
+    def handle_data(self, data):
+        if self.in_title:
+            self.title += data
+        if data.strip() and self.stack:
+            self.stack[-1][1] = True
+
+
+def check_html(text):
+    page = Page()
+    page.feed(text)
+    page.close()
+    out = list(page.problems)
+    if not page.lang:
+        out.append((1, "lang", "<html> has no lang attribute"))
+    if not page.title.strip():
+        out.append((1, "title", "page has no title text"))
+    h1 = [h for h in page.headings if h[0] == 1]
+    if not h1:
+        out.append((1, "heading", "page has no h1"))
+    elif len(h1) > 1:
+        out.append((h1[1][1], "heading", "page has more than one h1"))
+    previous = 0
+    for level, line in page.headings:
+        if previous and level > previous + 1:
+            out.append((line, "heading", f"heading level jumps from h{previous} to h{level}"))
+        previous = level
+    for field_id, labeled, line in page.fields:
+        if not labeled and field_id not in page.labels_for:
+            out.append((line, "label", "form field has no label"))
+    for line, has_th in page.tables:
+        if not has_th:
+            out.append((line, "th", "table has no header cells"))
+    for value, count in page.ids.items():
+        if count > 1:
+            out.append((1, "id", f"id {value} is used {count} times"))
+    return sorted(out)
+
+
+def html_files(site):
+    for folder, dirs, files in os.walk(site):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP and not d.startswith("."))
+        for name in sorted(files):
+            if name.endswith(".html") and not name.startswith("_"):
+                yield os.path.join(folder, name)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--site", default="_site", help="built site folder (default _site)")
+    parser.add_argument("--warn-only", action="store_true", help="report problems but exit 0")
+    args = parser.parse_args(argv)
+    if not os.path.isdir(args.site):
+        print(f"a11y_check: {args.site} is not a folder; build the site first", file=sys.stderr)
+        return 2
+    count = pages = 0
+    for path in html_files(args.site):
+        pages += 1
+        with open(path, encoding="utf-8", errors="replace") as stream:
+            for line, rule, msg in check_html(stream.read()):
+                count += 1
+                print(f"{os.path.relpath(path, args.site)}:{line}: [{rule}] {msg}")
+    print(f"a11y_check: {pages} page(s), {count} problem(s)")
+    return 1 if count and not args.warn_only else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
