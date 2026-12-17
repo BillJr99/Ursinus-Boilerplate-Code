@@ -21,6 +21,7 @@ import os
 import traceback
 
 import canvas_deliverables as cdl
+import rubric_levels
 from canvas_group_sets import (
     ensure_group_set, find_group_set, group_set_name, syllabus_group_assignments,
     verify_assignment_group_set,
@@ -1587,9 +1588,9 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                     rubricmdcontents = rubricf.read()
                     rubricpost = frontmatter.loads(rubricmdcontents)
                     rubricpostdict = rubricpost.to_dict()  
-                    if "info" in rubricpostdict and "rubric" in rubricpostdict['info']:
-                        rubric = rubricpostdict['info']['rubric']                        
-                        
+                    section = deliverable.get('rubricsection')
+                    rubric = rubric_levels.rubric_rows(rubricpostdict.get('info'), section)
+                    if rubric:
                         inputdict['rubric_association_id'] = assignmentid
                         
                         inputdict['rubric'] = {}
@@ -1599,7 +1600,7 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                         inputdict['rubric']['skip_updating_points_possible'] = False
                         inputdict['rubric']['read_only'] = False
                         inputdict['rubric']['reusable'] = True
-                        inputdict['rubric']['criteria'] = {}
+                        inputdict['rubric']['criteria'] = rubric_levels.build_criteria(rubric, points, section)
                         
                         inputdict['rubric_association'] = {}
                         inputdict['rubric_association']['use_for_grading'] = True
@@ -1607,43 +1608,6 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                         inputdict['rubric_association']['association_id'] = assignmentid
                         inputdict['rubric_association']['association_type'] = "Assignment"
                         inputdict['rubric_association']['bookmarked'] = True
-                        
-                        criteriaidx = 0
-                        for criteria in rubric:
-                            criteriadict = {}
-                            criteriadict['description'] = criteria['description']
-                            criteriadict['long_description'] = criteria['description']
-                            criteriadict['criterion_use_range'] = True
-                            criteriapoints = (points * float(criteria['weight']) / 100)
-                            criteriadict['points'] = criteriapoints
-                            criteriadict['ratings'] = {}
-                            
-                            ratingdict = {}
-                            ratingdict['description'] = "Pre-Emerging"
-                            ratingdict['long_description'] = criteria['preemerging']
-                            ratingdict['points'] = (criteriapoints * 0.25)
-                            criteriadict['ratings'][0] = ratingdict
-                            
-                            ratingdict = {}
-                            ratingdict['description'] = "Beginning"
-                            ratingdict['long_description'] = criteria['beginning']
-                            ratingdict['points'] = (criteriapoints * 0.50)
-                            criteriadict['ratings'][1] = ratingdict
-                            
-                            ratingdict = {}
-                            ratingdict['description'] = "Progressing"
-                            ratingdict['long_description'] = criteria['progressing']
-                            ratingdict['points'] = (criteriapoints * 0.85)
-                            criteriadict['ratings'][2] = ratingdict
-                            
-                            ratingdict = {}
-                            ratingdict['description'] = "Proficient"
-                            ratingdict['long_description'] = criteria['proficient']
-                            ratingdict['points'] = (criteriapoints * 1.00)                              
-                            criteriadict['ratings'][3] = ratingdict
-                            
-                            inputdict['rubric']['criteria'][criteriaidx] = criteriadict
-                            criteriaidx = criteriaidx + 1
 
                     create_rubric(course, inputdict)
                 

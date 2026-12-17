@@ -13,6 +13,7 @@ Rules, each reported as file:line message:
   list-marker    list items use "-", not "*" or "+"
   table-header   a table needs a header row followed by a separator row
   asmt-info      assignments need info goals, points, purpose (warning only)
+  first-draft    a page with info.first_draft needs a final rubric row about the first draft (warning only)
   asmt-order     assignment headings follow Purpose, What to Do, What to Turn In,
                  How It Is Graded, Self-Check (warning only)
 
@@ -89,6 +90,11 @@ def check_file(path, root):
         for key in ASMT_INFO:
             if key not in data["info"]:
                 add(1, "asmt-info", f"assignment info is missing {key}", warn=True)
+
+    if is_asmt and isinstance(data.get("info"), dict) and isinstance(data["info"].get("first_draft"), dict):
+        rows = data["info"].get("rubric") or []
+        if not any("first draft" in str(r.get("description", "")).lower() for r in rows if isinstance(r, dict)):
+            add(1, "first-draft", "final rubric has no row about how the first draft was used", warn=True)
 
     in_code, headings, lines = False, [], body.splitlines()
     for index, line in enumerate(lines):

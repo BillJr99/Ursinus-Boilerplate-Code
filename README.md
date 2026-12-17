@@ -11,7 +11,7 @@ git submodule update --remote --merge
 
 `.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
 ## Syllabus quiz
@@ -148,6 +148,26 @@ python3 code/course/a11y_check.py --site _site
 
 Tests: `course/test_site_checks.py`, made-up pages only. The checks catch what a script can; a WAVE pass in a browser still
 belongs to a course's instructional-design review.
+
+## First-draft rubrics
+
+A syllabus deliverable can score a first draft with its own rubric. Add a "First Draft Due" deliverable that names the same
+assignment page and sets `rubricsection: first_draft`:
+
+```yaml
+- dtitle: "Essay First Draft Due"
+  dlink: "Assignments/Essay"
+  points: 6
+  rubricpath: "_pages/Assignments/asmt-essay.md"
+  rubricsection: first_draft
+```
+
+The rubric comes from the page's `info.first_draft.rubric` (rows with `description`, `one`, `two`, `three`; the layout in
+Ursinus-Boilerplate-Layouts shows the format). Every row counts the same and scores 1, 2 or 3, so N rows are worth 3 times N
+points. `ursinus_canvas.py`, `ursinus_canvas_update_rubrics.py`, `canvas_sync_rubrics.py` and the inline-changes script
+(`rubric.replace` and `assignment.create` take `rubricsection` too) all build the rubric through `course/rubric_levels.py`, so
+they cannot disagree; final rubrics are unchanged. The final rubric should carry a row for how the student used the first-draft
+feedback (`format_check.py` warns when it is missing). Tests: `course/test_rubric_levels.py`.
 
 ## Team formation
 

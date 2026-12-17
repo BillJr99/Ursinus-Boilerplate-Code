@@ -74,12 +74,9 @@ DEFAULT_DIFF_BASE = "HEAD"
 
 # The shared rating scale. Do not change these independently of
 # ursinus_canvas_update_rubrics.py, or the two scripts will disagree.
-RATING_SCALE = [
-    ("Pre-Emerging", "preemerging", 0.25),
-    ("Beginning", "beginning", 0.50),
-    ("Progressing", "progressing", 0.85),
-    ("Proficient", "proficient", 1.00),
-]
+import rubric_levels
+
+RATING_SCALE = rubric_levels.FINAL_LEVELS
 
 
 # --------------------------------------------------------------------------
@@ -147,6 +144,7 @@ def load_deliverables(markdown_path):
                 "dlink": deliverable.get("dlink"),
                 "rubricpath": rubricpath,
                 "points": int(deliverable.get("points", 100)),
+                "section": deliverable.get("rubricsection"),
             })
     return found
 
@@ -188,7 +186,7 @@ def changed_rubric_files(base_ref):
     return tracked
 
 
-def rubric_at_ref(ref, path):
+def rubric_at_ref(ref, path, section=None):
     """The info.rubric block as it stood at `ref`, or None if unreadable."""
     import frontmatter
 
@@ -199,7 +197,7 @@ def rubric_at_ref(ref, path):
     except subprocess.CalledProcessError:
         return None  # new file, or not tracked at that ref
     try:
-        return (frontmatter.loads(blob).to_dict().get("info") or {}).get("rubric")
+        return rubric_levels.rubric_rows(frontmatter.loads(blob).to_dict().get("info"), section)
     except Exception:
         return None
 
@@ -221,9 +219,9 @@ def select(deliverables, only, changed_paths, base_ref=None):
             if os.path.normpath(d["rubricpath"]) not in normalized:
                 continue
             if base_ref:
-                before = rubric_at_ref(base_ref, d["rubricpath"])
+                before = rubric_at_ref(base_ref, d["rubricpath"], d.get("section"))
                 try:
-                    after = read_rubric(d["rubricpath"])
+                    after = read_rubric(d["rubricpath"], d.get("section"))
                 except Exception:
                     after = None
                 if before is not None and after is not None and before == after:
@@ -255,7 +253,7 @@ def select(deliverables, only, changed_paths, base_ref=None):
 # rubric payload (byte-compatible with the boilerplate)
 # --------------------------------------------------------------------------
 
-def read_rubric(rubricpath):
+def read_rubric(rubricpath, section=None):
     """Return the rubric rows from a assignment page's info block."""
     import frontmatter
 
@@ -263,39 +261,41 @@ def read_rubric(rubricpath):
         doc = frontmatter.loads(fh.read()).to_dict()
 
     info = doc.get("info") or {}
-    rubric = info.get("rubric")
+    rubric = rubric_levels.rubric_rows(info, section)
     if not rubric:
-        raise ValueError("no info.rubric found in %s" % rubricpath)
+        raise ValueError("no %s found in %s" % ("info.first_draft.rubric" if section == rubric_levels.FIRST_DRAFT else "info.rubric", rubricpath))
     return rubric
 
 
-def validate_rubric(rubric, rubricpath):
+def validate_rubric(rubric, rubricpath, section=None):
     """Catch the mistakes that are cheap here and expensive in Canvas."""
     problems = []
 
     total = 0.0
+    first_draft = section == rubric_levels.FIRST_DRAFT
     for idx, row in enumerate(rubric):
         where = "%s row %d" % (rubricpath, idx + 1)
-        if "weight" not in row:
-            problems.append("%s: no weight" % where)
-        else:
-            try:
-                total += float(row["weight"])
-            except (TypeError, ValueError):
-                problems.append("%s: weight %r is not a number" % (where, row["weight"]))
+        if not first_draft:
+            if "weight" not in row:
+                problems.append("%s: no weight" % where)
+            else:
+                try:
+                    total += float(row["weight"])
+                except (TypeError, ValueError):
+                    problems.append("%s: weight %r is not a number" % (where, row["weight"]))
         if not row.get("description"):
             problems.append("%s: no description" % where)
-        for _, key, _ in RATING_SCALE:
+        for _, key, _ in rubric_levels.levels_for(section):
             if not row.get(key):
                 problems.append("%s: no '%s' level" % (where, key))
 
-    if abs(total - 100.0) > 0.001:
+    if not first_draft and abs(total - 100.0) > 0.001:
         problems.append("%s: weights sum to %g, not 100" % (rubricpath, total))
 
     return problems
 
 
-def build_rubric_payload(rubric, assignment_id, assignment_name, points):
+def build_rubric_payload(rubric, assignment_id, assignment_name, points, section=None):
     """Identical in shape to the boilerplate's build_rubric_payload_exact."""
     payload = {
         "rubric_association_id": assignment_id,
@@ -306,7 +306,7 @@ def build_rubric_payload(rubric, assignment_id, assignment_name, points):
             "skip_updating_points_possible": False,
             "read_only": False,
             "reusable": True,
-            "criteria": {},
+            "criteria": rubric_levels.build_criteria(rubric, points, section),
         },
         "rubric_association": {
             "use_for_grading": True,
@@ -316,23 +316,6 @@ def build_rubric_payload(rubric, assignment_id, assignment_name, points):
             "bookmarked": True,
         },
     }
-
-    for idx, criterion in enumerate(rubric):
-        criterion_points = points * float(criterion["weight"]) / 100.0
-        ratings = {}
-        for rating_idx, (label, key, fraction) in enumerate(RATING_SCALE):
-            ratings[rating_idx] = {
-                "description": label,
-                "long_description": criterion[key],
-                "points": criterion_points * fraction,
-            }
-        payload["rubric"]["criteria"][idx] = {
-            "description": criterion["description"],
-            "long_description": criterion["description"],
-            "criterion_use_range": True,
-            "points": criterion_points,
-            "ratings": ratings,
-        }
 
     return payload
 
@@ -528,11 +511,11 @@ def main(argv=None):
             problems.append("%s: file not found" % d["rubricpath"])
             continue
         try:
-            d["rubric"] = read_rubric(d["rubricpath"])
+            d["rubric"] = read_rubric(d["rubricpath"], d.get("section"))
         except Exception as exc:
             problems.append("%s: %s" % (d["rubricpath"], exc))
             continue
-        problems.extend(validate_rubric(d["rubric"], d["rubricpath"]))
+        problems.extend(validate_rubric(d["rubric"], d["rubricpath"], d.get("section")))
 
     if problems:
         for problem in problems:
@@ -608,7 +591,7 @@ def main(argv=None):
         print("\n  replacing rubric for '%s'" % assignment.name)
         try:
             canvas.delete_rubric(meta)
-            payload = build_rubric_payload(d["rubric"], assignment.id, assignment.name, d["points"])
+            payload = build_rubric_payload(d["rubric"], assignment.id, assignment.name, d["points"], d.get("section"))
             canvas.create_rubric(payload)
             print("    recreated from %s" % d["rubricpath"])
         except Exception as exc:

@@ -74,7 +74,7 @@ Operations
     assignment.create   name, points, [due], [handout], [group], [assignment_group], [group_set], [published],
                         [description], [url], [submission_types],
                         [allowed_extensions], [lock], [unlock], [position],
-                        [rubricpath], [module], [handout_module]
+                        [rubricpath], [rubricsection], [module], [handout_module]
     assignment.update   name (or id), then any of: rename, points, due, handout,
                         unlock, lock, group, assignment_group, group_set, published, description, url,
                         submission_types, allowed_extensions, position,
@@ -90,7 +90,7 @@ Operations
     discussion.delete   name (or id)                 -- refused when it has replies, unless
                         --allow-delete-with-submissions
     rubric.detach       name (or id)                 -- drop the rubric from an assignment
-    rubric.replace      name (or id), rubricpath, [points]
+    rubric.replace      name (or id), rubricpath, [rubricsection], [points]
     rubric.delete       id, [title]                  -- delete a course rubric no assignment uses
     group.create        name, [weight], [position]
     group.update        name (or id), [rename], [weight], [position]
@@ -177,7 +177,8 @@ created only on apply, before the assignment is written.
 Rubrics
 -------
 `rubric.replace` replaces the rubric on an existing assignment from an assignment
-page's `info.rubric` block, using the payload `canvas_sync_rubrics.py` builds, so
+page's `info.rubric` block (or its `info.first_draft.rubric` block when the change sets
+`rubricsection: first_draft`), using the payload `canvas_sync_rubrics.py` builds, so
 the result is identical to what that script or a full deploy would write.
 `assignment.create` takes the same `rubricpath` and attaches the rubric as it
 creates the assignment, which `rubric.replace` cannot do for an assignment that
@@ -1798,7 +1799,8 @@ def plan_rubric(change, assignment_name, points, lines, offline=False):
         return None
 
     try:
-        rubric = rubrics.read_rubric(rubricpath)
+        section = change.get("rubricsection")
+        rubric = rubrics.read_rubric(rubricpath, section)
     except ImportError as exc:
         if offline:
             lines.append("  rubric %s not validated: %s" % (rubricpath, exc))
@@ -1808,7 +1810,7 @@ def plan_rubric(change, assignment_name, points, lines, offline=False):
     except Exception as exc:
         die("op %d: could not read the rubric in %s: %s" % (change["_index"], rubricpath, exc))
 
-    problems = rubrics.validate_rubric(rubric, rubricpath)
+    problems = rubrics.validate_rubric(rubric, rubricpath, section)
     if problems:
         die("op %d: %s does not describe a usable rubric:\n  %s"
             % (change["_index"], rubricpath, "\n  ".join(problems)))
@@ -1817,7 +1819,7 @@ def plan_rubric(change, assignment_name, points, lines, offline=False):
                  % (rubricpath, len(rubric), points))
 
     def build(assignment_id):
-        return rubrics.build_rubric_payload(rubric, assignment_id, assignment_name, points)
+        return rubrics.build_rubric_payload(rubric, assignment_id, assignment_name, points, section)
 
     return build
 

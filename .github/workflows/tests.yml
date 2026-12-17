@@ -30,7 +30,7 @@ jobs:
         run: python -m pip install pytest pyyaml python-dateutil requests canvasapi tzdata python-frontmatter pytz
       - name: Run unit tests
         working-directory: course
-        run: python -m pytest -q test_syllabus2ical.py test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_canvas_deliverables.py test_syllabus_quiz.py ursinus_inline_changes viz/tests
+        run: python -m pytest -q test_syllabus2ical.py test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py test_syllabus_quiz.py ursinus_inline_changes viz/tests
 
   secret-scan:
     runs-on: ubuntu-latest

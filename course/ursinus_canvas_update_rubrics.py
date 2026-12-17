@@ -30,6 +30,7 @@ from urllib import request, parse
 import json
 import traceback
 import os
+import rubric_levels
 
 # --------------------------
 # Configuration defaults
@@ -139,7 +140,7 @@ def delete_rubric_by_id(course, rubric_id, api_key):
         traceback.print_exc()
         return False
 
-def build_rubric_payload_exact(rubricpath, assignmentid, description, points):
+def build_rubric_payload_exact(rubricpath, assignmentid, description, points, section=None):
     """
     Builds the rubric creation payload EXACTLY in the structure requested.
 
@@ -155,9 +156,8 @@ def build_rubric_payload_exact(rubricpath, assignmentid, description, points):
 
     inputdict = {}
 
-    if "info" in rubricpostdict and "rubric" in rubricpostdict['info']:
-        rubric = rubricpostdict['info']['rubric']
-
+    rubric = rubric_levels.rubric_rows(rubricpostdict.get('info'), section)
+    if rubric:
         inputdict['rubric_association_id'] = assignmentid
 
         inputdict['rubric'] = {}
@@ -167,7 +167,7 @@ def build_rubric_payload_exact(rubricpath, assignmentid, description, points):
         inputdict['rubric']['skip_updating_points_possible'] = False
         inputdict['rubric']['read_only'] = False
         inputdict['rubric']['reusable'] = True
-        inputdict['rubric']['criteria'] = {}
+        inputdict['rubric']['criteria'] = rubric_levels.build_criteria(rubric, points, section)
 
         inputdict['rubric_association'] = {}
         inputdict['rubric_association']['use_for_grading'] = True
@@ -176,47 +176,9 @@ def build_rubric_payload_exact(rubricpath, assignmentid, description, points):
         inputdict['rubric_association']['association_type'] = "Assignment"
         inputdict['rubric_association']['bookmarked'] = True
 
-        criteriaidx = 0
-        for criteria in rubric:
-            criteriadict = {}
-            criteriadict['description'] = criteria['description']
-            criteriadict['long_description'] = criteria['description']
-            criteriadict['criterion_use_range'] = True
-            criteriapoints = (points * float(criteria['weight']) / 100.0)
-            criteriadict['points'] = criteriapoints
-
-            criteriadict['ratings'] = {}
-
-            ratingdict = {}
-            ratingdict['description'] = "Pre-Emerging"
-            ratingdict['long_description'] = criteria['preemerging']
-            ratingdict['points'] = (criteriapoints * 0.25)
-            criteriadict['ratings'][0] = ratingdict
-
-            ratingdict = {}
-            ratingdict['description'] = "Beginning"
-            ratingdict['long_description'] = criteria['beginning']
-            ratingdict['points'] = (criteriapoints * 0.50)
-            criteriadict['ratings'][1] = ratingdict
-
-            ratingdict = {}
-            ratingdict['description'] = "Progressing"
-            ratingdict['long_description'] = criteria['progressing']
-            ratingdict['points'] = (criteriapoints * 0.85)
-            criteriadict['ratings'][2] = ratingdict
-
-            ratingdict = {}
-            ratingdict['description'] = "Proficient"
-            ratingdict['long_description'] = criteria['proficient']
-            ratingdict['points'] = (criteriapoints * 1.00)
-            criteriadict['ratings'][3] = ratingdict
-
-            inputdict['rubric']['criteria'][criteriaidx] = criteriadict
-            criteriaidx += 1
-
     return inputdict
 
-def replace_assignment_rubric_delete_then_recreate(course, assignment, rubricpath, total_points):
+def replace_assignment_rubric_delete_then_recreate(course, assignment, rubricpath, total_points, section=None):
     """
     Deletes any existing rubric association (and underlying rubric if present), then
     recreates the rubric from `rubricpath` and associates it to `assignment`.
@@ -242,7 +204,8 @@ def replace_assignment_rubric_delete_then_recreate(course, assignment, rubricpat
             rubricpath=rubricpath,
             assignmentid=assignment.id,
             description=assignment.name,
-            points=total_points
+            points=total_points,
+            section=section
         )
 
         # 5) create rubric + association in one call
@@ -319,7 +282,7 @@ def process_markdown_assignments_only(fname, course):
             rubricpath = deliverable.get('rubricpath', None)
             if rubricpath and os.path.exists(rubricpath):
                 points = int(deliverable.get('points', 100))
-                ok = replace_assignment_rubric_delete_then_recreate(course, assignment, rubricpath, points)
+                ok = replace_assignment_rubric_delete_then_recreate(course, assignment, rubricpath, points, deliverable.get("rubricsection"))
                 if not ok:
                     printlog(f"WARNING: Could not replace rubric for '{assignment.name}' from {rubricpath}")
             elif rubricpath:
