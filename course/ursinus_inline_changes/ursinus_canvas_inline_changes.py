@@ -81,6 +81,14 @@ Operations
                         omit_from_final_grade, module, handout_module
     assignment.due      name (or id), due            -- shorthand for the above
     assignment.delete   name (or id)
+    discussion.create   name (or page), [points], [due], [unlock], [lock], [message], [page],
+                        [published], [module]       -- a graded discussion topic
+    discussion.update   name (or id), then any of: rename, page, message, points, due,
+                        unlock, lock, published, module
+    discussion.due      name (or id), due            -- moves the due date, the lock date
+                        and the module item together
+    discussion.delete   name (or id)                 -- refused when it has replies, unless
+                        --allow-delete-with-submissions
     rubric.detach       name (or id)                 -- drop the rubric from an assignment
     rubric.replace      name (or id), rubricpath, [points]
     rubric.delete       id, [title]                  -- delete a course rubric no assignment uses
@@ -145,6 +153,17 @@ the repository to ask. Pass `--last-class-date 2026-12-11` when the shell cannot
 answer, or `lock:` on the operation to set one outright. A default that would fall
 before the assignment's own due date is refused rather than applied. Only
 `assignment.create` gets a default; an update changes what it names and no more.
+
+Lock dates and discussions
+--------------------------
+When the syllabus sets `deliverable_lock_days: N`, an assignment closes N days after it is
+due, never after the last class day. Pass `--lock-days N` so that a new assignment or
+discussion gets that lock date and a moved due date moves its lock date (the cap is
+--last-class-date, else the latest lock date in the shell; an explicit `lock:` wins).
+`--generate` reads N from the syllabus itself. A deliverable with `discussionboard: true`
+is a graded discussion: `--generate` writes `discussion.create` for a missing one, and the
+`discussion.*` operations add, change, move and remove them. `page:` names the `_pages`
+file that supplies the title and description.
 
 Student group submissions
 -------------------------
@@ -459,6 +478,7 @@ def get_submission_spec(submissiontypes):
 
 OPS = (
     "assignment.create", "assignment.update", "assignment.due", "assignment.delete",
+    "discussion.create", "discussion.update", "discussion.due", "discussion.delete",
     "rubric.detach", "rubric.replace", "rubric.delete",
     "group.create", "group.update", "group.delete",
     "module.create", "module.update", "module.delete",
@@ -527,6 +547,14 @@ def _sibling_path():
     if here not in sys.path:
         sys.path.insert(0, here)
     return here
+
+
+def deliverables_module():
+    """canvas_deliverables: the lock-date rule and graded discussion helpers every Canvas
+    script shares (see that module's docstring)."""
+    _sibling_path()
+    import canvas_deliverables
+    return canvas_deliverables
 
 
 def group_sets_module():
@@ -632,6 +660,8 @@ def parse_document(text):
         change = dict(change)
         change["op"] = op
         change["_index"] = idx + 1
+        if op.startswith("discussion.") and not change.get("name") and change.get("title"):
+            change["name"] = change["title"]
         if "assignment_group" in change:
             value = change["assignment_group"]
             if op not in {"assignment.create", "assignment.update"} or not isinstance(value, str) or not value.strip():
@@ -893,6 +923,8 @@ class Canvas(object):
         # signature would touch every branch in it.
         self.modules_enabled = True
         self.last_class_date = None
+        self.lock_days = None     # deliverable_lock_days; None means close on the last class day
+        self._discussions = None
 
         # Every item the plan could not place on the modules page, so that a run reporting
         # "all changes applied" cannot also be quietly leaving work off the page students use.
@@ -920,6 +952,24 @@ class Canvas(object):
         if self._assignments is None or refresh:
             self._assignments = list(self.course.get_assignments())
         return self._assignments
+
+    def discussions(self, refresh=False):
+        if getattr(self, "_discussions", None) is None or refresh:
+            self._discussions = list(self.course.get_discussion_topics())
+        return self._discussions
+
+    def find_discussion(self, change):
+        if change.get("id"):
+            return self.course.get_discussion_topic(int(change["id"]))
+        return self._resolve(self.discussions(), change.get("name") or change.get("title"),
+                             "discussion")
+
+    def latest_lock_day(self):
+        """The latest close-out day in the shell, which is the last class day by construction
+        (every lock is capped at it), or None when no assignment has a lock."""
+        stamps = [str(getattr(a, "lock_at", None)).replace(".000Z", "Z")
+                  for a in self.assignments() if getattr(a, "lock_at", None)]
+        return student_day(max(stamps)) if stamps else None
 
     def groups(self, refresh=False):
         if self._groups is None or refresh:
@@ -1058,6 +1108,16 @@ class Canvas(object):
                 if getattr(item, "type", None) != "Assignment":
                     continue
                 if str(getattr(item, "content_id", "")) == str(assignment_id):
+                    found.append((module, item))
+        return found
+
+    def items_for_discussion(self, topic_id):
+        """Every Discussion-type module item pointing at this discussion topic."""
+        found = []
+        for module in self.modules():
+            for item in self.items(module):
+                if getattr(item, "type", None) == "Discussion" \
+                        and str(getattr(item, "content_id", "")) == str(topic_id):
                     found.append((module, item))
         return found
 
@@ -1422,6 +1482,32 @@ def assignment_payload(canvas, change):
 LOCK_CONSENSUS_THRESHOLD = 0.6
 
 
+def lock_from_days(canvas, due_at):
+    """(Canvas timestamp, where it came from) under deliverable_lock_days, or None.
+
+    The rule is min(due + deliverable_lock_days, last class day). The last class day is
+    --last-class-date, else the latest close-out date in the shell. None means the rule does
+    not apply (no --lock-days, or no due date); (None, reason) means it applies but cannot be
+    worked out here.
+    """
+    days = getattr(canvas, "lock_days", None)
+    if days is None or not due_at:
+        return None
+    due_day = student_day(due_at)
+    if due_day is None:
+        return None
+    if getattr(canvas, "last_class_date", None):
+        last, where = student_day(canvas.last_class_date), "--last-class-date"
+    else:
+        last, where = canvas.latest_lock_day(), "the latest lock date in this shell"
+    if last is None:
+        return None, ("no last class day to cap it: pass lock: or --last-class-date")
+    lock_day = deliverables_module().lock_date(due_day, last, days)
+    stamp = canvas_due(lock_day.strftime("%Y-%m-%d"), "lock")
+    return stamp, ("%d day(s) after it is due, capped at the last class day %s from %s"
+                   % (days, last.strftime("%Y-%m-%d"), where))
+
+
 def default_lock_at(canvas, due_at):
     """(Canvas timestamp, where it came from) for a new assignment's close-out date.
 
@@ -1439,6 +1525,15 @@ def default_lock_at(canvas, due_at):
     moment it is due, so a default that would do that is refused rather than
     applied; an explicit lock: is still honored, because that one was asked for.
     """
+    follows_due = lock_from_days(canvas, due_at)
+    if follows_due is not None:
+        stamp, source = follows_due
+        if stamp and due_at and stamp < due_at:
+            return None, ("the lock date %s is before this due date, which would make it "
+                          "unsubmittable; pass lock: explicitly if that is really what you want"
+                          % describe_due(stamp))
+        return stamp, source
+
     if canvas.last_class_date:
         stamp, source = canvas_due(canvas.last_class_date, "last-class-date"), "--last-class-date"
     else:
@@ -1727,6 +1822,201 @@ def plan_rubric(change, assignment_name, points, lines, offline=False):
     return build
 
 
+def discussion_page(change, default_title):
+    """(title, html message) from a change's `page:` file, else (default_title, None)."""
+    page = change.get("page")
+    if not page:
+        return default_title, None
+    if not os.path.exists(page):
+        die("op %d (%s): no page at %s (paths are relative to the current directory)"
+            % (change["_index"], change["op"], page))
+    return deliverables_module().read_discussion_page(page, default_title)
+
+
+def discussion_fields(canvas, change, lines):
+    """The topic fields and the assignment-block fields a discussion operation sets.
+
+    A graded discussion carries its grade, due date and dates on an assignment block; the
+    topic itself carries the title, the description and published state. Returns
+    (topic_fields, assignment_fields, summary)."""
+    topic, block, summary = {}, {}, []
+    title, message = discussion_page(change, None)
+    if "rename" in change:
+        topic["title"] = str(change["rename"]).strip()
+    elif change.get("page") and title:
+        topic["title"] = title
+    text = change.get("message", change.get("description", message))
+    if text is not None:
+        topic["message"] = text
+    if "published" in change:
+        topic["published"] = as_bool(change["published"])
+    if "points" in change:
+        block["points_possible"] = float(change["points"])
+    for key, field in (("due", "due_at"), ("unlock", "unlock_at"), ("lock", "lock_at")):
+        if key in change:
+            block[field] = canvas_due(change[key], key)
+            summary.append("%s -> %s" % (key, describe_due(block[field])))
+    if block.get("due_at") and "lock_at" not in block:
+        follows_due = lock_from_days(canvas, block["due_at"])
+        if follows_due and follows_due[0]:
+            block["lock_at"] = follows_due[0]
+            summary.append("lock -> %s [%s]" % (describe_due(follows_due[0]), follows_due[1]))
+    if "lock_at" in block:
+        topic["lock_at"] = block["lock_at"]
+    for key in ("title", "message", "published", "points_possible"):
+        value = topic.get(key, block.get(key))
+        if value is not None and key != "message":
+            summary.append("%s -> %r" % (key, value))
+    if "message" in topic:
+        summary.append("description -> %d character(s)" % len(topic["message"]))
+    return topic, block, summary
+
+
+def plan_discussion_operation(canvas, change):
+    """discussion.create, .update, .due and .delete: graded Canvas discussion topics.
+
+    A discussion is the other way a deliverable is submitted (`discussionboard: true` in the
+    syllabus); these operations add, change, move and remove them the way the assignment
+    operations do for assignments. The topic is graded, so its points, due date and lock date
+    live on the assignment Canvas keeps for it."""
+    op, lines = change["op"], []
+    mod = deliverables_module()
+
+    if op == "discussion.create":
+        page_title, page_message = discussion_page(change, None)
+        title = change.get("name") or page_title   # an explicit name beats the page's title
+        if not title:
+            die("op %d (discussion.create): 'name' (or a page: with a title) is required"
+                % change["_index"])
+        if any(canvas._label(t).strip() == title.strip() for t in canvas.discussions()):
+            die("discussion %r already exists; use discussion.update" % title)
+        topic, block, summary = discussion_fields(canvas, change, lines)
+        message = topic.get("message", page_message or "")
+        points = block.get("points_possible", float(change.get("points", 100)))
+        if "lock_at" not in block:
+            lock_at, source = default_lock_at(canvas, block.get("due_at"))
+            if lock_at:
+                block["lock_at"] = lock_at
+                summary.append("available until %s [%s]" % (describe_due(lock_at), source))
+            else:
+                summary.append("available until: NOT SET (%s)" % source)
+        payload = mod.discussion_payload(
+            title, message, points, block.get("due_at"), block.get("lock_at"),
+            block.get("unlock_at"), as_bool(change.get("published", True)))
+        lines.append("create graded discussion %r" % title)
+        lines.append("  %d points, %spublished" % (points, "" if payload["published"] else "un"))
+        for item in summary:
+            if not item.startswith(("title ", "points_possible ", "published ")):
+                lines.append("  %s" % item)
+        module = None
+        if canvas.modules_enabled:
+            module = resolve_target_module(canvas, change, "module",
+                                           student_day(change.get("due")), lines,
+                                           "discussion item")
+
+        def do():
+            sleep_for_rate_limit()
+            created = canvas.course.create_discussion_topic(**payload)
+            canvas.assignments(refresh=True)
+            canvas.discussions(refresh=True)
+            done = ["created discussion %s (id %s)" % (title, created.id)]
+            if module is not None:
+                try:
+                    canvas.add_item(module, {"title": title, "type": "Discussion",
+                                             "content_id": created.id,
+                                             "published": bool(payload["published"])})
+                    done.append("filed it under %r" % canvas._label(module))
+                except Exception as exc:
+                    warn("created %r but could not file it under %r: %s"
+                         % (title, canvas._label(module), exc))
+                    canvas.unfiled.append("%s (%s)" % (title, exc))
+                    done.append("MODULE ITEM FAILED (%s)" % exc)
+            return "; ".join(done)
+
+        return lines, do
+
+    topic = canvas.find_discussion(change)
+    if topic is None:
+        die("op %d (%s): no discussion matches %r"
+            % (change["_index"], op, change.get("name") or change.get("id")))
+    items = canvas.items_for_discussion(topic.id) if canvas.modules_enabled else []
+
+    if op == "discussion.delete":
+        count = getattr(topic, "discussion_subentry_count", None)
+        change["_submissions"] = count
+        lines.append("DELETE discussion %r (id %s)" % (topic.title, topic.id))
+        if count is None:
+            lines.append("  replies unknown (could not read)")
+        else:
+            lines.append("  %d repl%s would be deleted with it" % (count, "y" if count == 1 else "ies"))
+        for module, item in items:
+            lines.append("  also removes module item %r from %r"
+                         % (canvas._label(item), canvas._label(module)))
+
+        def do():
+            removed = sum(1 for module, item in items if canvas.remove_item(module, item))
+            sleep_for_rate_limit()
+            topic.delete()
+            canvas.assignments(refresh=True)
+            canvas.discussions(refresh=True)
+            canvas.modules(refresh=True)
+            return "deleted discussion %r and %d module item(s)" % (topic.title, removed)
+
+        return lines, do
+
+    if op == "discussion.due" and "due" not in change:
+        die("op %d (discussion.due): 'due' is required (null clears it)" % change["_index"])
+    fields, block, summary = discussion_fields(canvas, change, lines)
+    if not fields and not block and not change.get("module"):
+        die("op %d (%s): nothing to change on %r" % (change["_index"], op, topic.title))
+    lines.append("update discussion %r (id %s)" % (topic.title, topic.id))
+    for item in summary:
+        lines.append("  %s" % item)
+
+    moves = []
+    new_title = fields.get("title", topic.title)
+    if canvas.modules_enabled and ("due_at" in block or change.get("module")):
+        day = student_day(change.get("due")) if "due" in change else None
+        destination = resolve_target_module(canvas, change, "module", day, lines,
+                                            "discussion item")
+        for module, item in items:
+            if destination is None or module.id == destination.id:
+                continue
+            if module_date(canvas._label(module)) is None:
+                lines.append("  discussion item stays in %r (not a dated module)"
+                             % canvas._label(module))
+                continue
+            lines.append("  move discussion item %r -> %r"
+                         % (canvas._label(module), canvas._label(destination)))
+            moves.append(_mover(canvas, module, item, destination, new_title))
+    if "title" in fields and fields["title"] != topic.title:
+        for module, item in items:
+            lines.append("  retitle module item in %r -> %r"
+                         % (canvas._label(module), fields["title"]))
+            moves.append(_retitler(canvas, module, item, fields["title"]))
+
+    def do():
+        done = []
+        outgoing = dict(fields)
+        if block:
+            outgoing["assignment"] = dict(block)
+        if outgoing:
+            sleep_for_rate_limit()
+            topic.update(**outgoing)
+            canvas.assignments(refresh=True)
+            canvas.discussions(refresh=True)
+            done.append("updated discussion %r" % topic.title)
+        for move in moves:
+            try:
+                done.append(move())
+            except Exception as exc:
+                warn("%r: %s" % (topic.title, exc))
+                done.append("MODULE ITEM FAILED (%s)" % exc)
+        return "; ".join(done) or "nothing to do on %r" % topic.title
+
+    return lines, do
+
+
 def plan_operation(canvas, change):
     """Resolve one operation against the live shell.
 
@@ -1735,6 +2025,9 @@ def plan_operation(canvas, change):
     """
     op = change["op"]
     lines = []
+
+    if op.startswith("discussion."):
+        return plan_discussion_operation(canvas, change)
 
     # ---------------- assignments ----------------
 
@@ -2004,6 +2297,12 @@ def plan_operation(canvas, change):
             change["due"] = change.get("due")
 
         payload, summary, clear_extensions = assignment_payload(canvas, change)
+        # A moved due date moves the lock date with it, unless the operation sets one.
+        if payload.get("due_at") and "lock_at" not in payload:
+            follows_due = lock_from_days(canvas, payload["due_at"])
+            if follows_due and follows_due[0]:
+                payload["lock_at"] = follows_due[0]
+                summary.append("lock -> %s [%s]" % (describe_due(follows_due[0]), follows_due[1]))
         if (not payload and not (canvas.modules_enabled and change.get("handout"))
                 and not isinstance(change.get("group"), bool)):
             die("op %d (%s): nothing to change on %r"
@@ -2197,9 +2496,12 @@ def plan_operation(canvas, change):
     if op == "item.add":
         payload = {"title": change["title"], "type": change.get("type", "Assignment")}
         if change.get("content"):
-            target = canvas._resolve(canvas.assignments(), change["content"], "assignment")
+            kind = "discussion" if payload["type"] == "Discussion" else "assignment"
+            target = canvas._resolve(
+                canvas.discussions() if kind == "discussion" else canvas.assignments(),
+                change["content"], kind)
             if target is None:
-                die("no assignment named %r to point the item at" % change["content"])
+                die("no %s named %r to point the item at" % (kind, change["content"]))
             payload["content_id"] = target.id
         if change.get("url"):
             payload["external_url"] = change["url"]
@@ -2380,8 +2682,13 @@ def syllabus_expectations(markdown_path):
     """
     meetings, doc = meeting_dates(markdown_path)
     group_assignments = group_sets_module().syllabus_group_assignments(doc)
-    info = doc.get("info") or {}
+    info = dict(doc.get("info") or {})
+    if "deliverable_lock_days" in doc and "deliverable_lock_days" not in info:
+        info["deliverable_lock_days"] = doc["deliverable_lock_days"]   # a top-level header variable
     homepage = addslash(str(info.get("course_homepage") or ""))
+    pages = deliverables_module()
+    folder = os.path.dirname(os.path.abspath(markdown_path))
+    root = os.path.dirname(folder) if os.path.basename(folder) == "_pages" else os.getcwd()
 
     expected = {}
     handouts = {}
@@ -2408,7 +2715,15 @@ def syllabus_expectations(markdown_path):
             name = rchop(dtitle, " Due")
 
             dlink = deliverable.get("dlink")
+            discussion_page = None
+            if pages.is_discussion(deliverable):
+                # A graded discussion is titled by its _pages file, so that is the name the
+                # shell holds it under.
+                discussion_page = pages.discussion_page_path(deliverable, root)
+                name, _ = pages.read_discussion_page(discussion_page, name)
             expected[name] = {
+                "discussion": discussion_page is not None or pages.is_discussion(deliverable),
+                "page": os.path.relpath(discussion_page) if discussion_page else None,
                 "name": name,
                 "group": name in group_assignments,
                 "points": float(deliverable.get("points", 100)),
@@ -2510,7 +2825,8 @@ def deploy_module_plan(markdown_path, homepage=None):
     # The deploy reports an unknown module: tag with print(); stdout here is the change
     # document, so its chatter goes to stderr instead.
     with contextlib.redirect_stdout(sys.stderr):
-        plan = deploy.plan_modules(postdict, homepage, lia_base)
+        plan = deploy.plan_modules(postdict, homepage, lia_base,
+                                   deploy.discussion_pages_root(markdown_path))
     plan["homepage"], plan["homepage_given"] = homepage, given
     return plan
 
@@ -2811,7 +3127,7 @@ def item_add_lines(module_name, entry, position=None, comment=None):
     """An item.add carrying every field the deploy sets on this item."""
     payload = entry["payload"]
     fields = [("module", module_name), ("title", payload["title"]), ("type", payload["type"])]
-    if entry["kind"] == "assignment":
+    if entry["kind"] in ("assignment", "discussion"):
         fields.append(("content", entry["name"]))
     if payload.get("external_url"):
         fields.append(("url", payload["external_url"]))
@@ -3102,7 +3418,19 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
         category = groups.find_group_set(canvas.course, category_name)
         category_id = category.id if category is not None else None
 
+    lock_days = deliverables_module().lock_days({"info": info})
+    last_class_day = student_day(info.get("course_end_date"))
     lock = course_end_lock(info)
+
+    def lock_for(day):
+        """The close-out instant for a deliverable due on day: min(due + days, last class day)."""
+        if lock_days is None or day is None or last_class_day is None:
+            return lock
+        return canvas_due(deliverables_module().lock_date(day, last_class_day, lock_days)
+                          .strftime("%Y-%m-%d"), "lock")
+
+    lock_note = ("the last day of class" if lock_days is None else
+                 "%d day(s) after it is due, capped at the last class day" % lock_days)
     module_days = {module_date(canvas._label(m)) for m in canvas.modules()}
     module_days.discard(None)
 
@@ -3126,6 +3454,21 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
         if assignment is None:
             counts["create"] += 1
             created.add(name)
+            if want.get("discussion"):
+                out.append("  - op: discussion.create")
+                out.append("    name: %s" % yaml_quote(name))
+                out.append("    points: %g" % want["points"])
+                if want.get("page"):
+                    out.append("    page: %s" % yaml_quote(want["page"]))
+                if want["day"]:
+                    out.append("    due: %s" % want["day"].strftime("%Y-%m-%d"))
+                if lock_for(want["day"]):
+                    out.append("    lock: %s   # %s" % (yaml_quote(lock_for(want["day"])), lock_note))
+                if want.get("module"):
+                    out.append("    module: %s" % yaml_quote(want["module"]))
+                out.append("    published: true")
+                out.append("")
+                continue
             out.append("  - op: assignment.create")
             out.append("    name: %s" % yaml_quote(name))
             out.append("    points: %g" % want["points"])
@@ -3146,9 +3489,9 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
                 # Safe uncommented: an assignment that does not exist has no rubric, and
                 # therefore no rubric assessments, to lose.
                 out.append("    rubricpath: %s" % yaml_quote(want["rubricpath"]))
-            if lock:
+            if lock_for(want["day"]):
                 # Quoted: unquoted, PyYAML reads it back as a datetime rather than a string.
-                out.append("    lock: %s   # the last day of class" % yaml_quote(lock))
+                out.append("    lock: %s   # %s" % (yaml_quote(lock_for(want["day"])), lock_note))
             out.append("    published: true")
             out.append("")
             # An assignment tagged into a standing module does not want a dated one, so
@@ -3168,6 +3511,8 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
             counts["rubric"] += 1
             deferred.append((name, want["rubricpath"], assignment))
 
+        kind = "discussion" if want.get("discussion") else "assignment"
+
         if want.get("group") and (category_id is None or
                                   getattr(assignment, "group_category_id", None) != category_id):
             counts["group"] += 1
@@ -3182,22 +3527,25 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
         if want_due and (have_due or "").replace(".000Z", "Z") != want_due:
             counts["due"] += 1
             moved.add(name)
-            out.append("  - op: assignment.due")
+            out.append("  - op: %s.due" % kind)
             out.append("    name: %s" % yaml_quote(name))
             out.append("    due: %s   # Canvas has %s"
                        % (want["day"].strftime("%Y-%m-%d"), describe_due(have_due)))
+            if lock_days is not None and lock_for(want["day"]):
+                # the lock date moves with the due date
+                out.append("    lock: %s   # %s" % (yaml_quote(lock_for(want["day"])), lock_note))
             out.append("")
 
         have_points = getattr(assignment, "points_possible", None)
         if have_points is not None and abs(float(have_points) - want["points"]) > 0.001:
             counts["points"] += 1
-            out.append("  - op: assignment.update")
+            out.append("  - op: %s.update" % kind)
             out.append("    name: %s" % yaml_quote(name))
             out.append("    points: %g   # Canvas has %g" % (want["points"], float(have_points)))
             out.append("")
 
         description = getattr(assignment, "description", None) or ""
-        if want["url"] and want["url"] not in description:
+        if want["url"] and want["url"] not in description and not want.get("discussion"):
             counts["url"] += 1
             out.append("  - op: assignment.update")
             out.append("    name: %s" % yaml_quote(name))
@@ -3365,19 +3713,20 @@ def check_dependencies(changes):
                     "Every operation is resolved before any of them writes, so the second "
                     "one cannot see the first one's assignment. Split this into two "
                     "documents." % (idx, change.get("name"), creates[name]))
-            if name in disturbs and op != "assignment.delete":
+            if name in disturbs and op not in ("assignment.delete", "discussion.delete"):
                 die("operation %d and operation %d both act on %r, and the earlier one "
                     "rearranges its module items. The later one was resolved against the "
                     "modules page as it looks now, not as operation %d leaves it. Fold "
                     "them into one operation, or split this into two documents."
                     % (idx, disturbs[name], change.get("name"), disturbs[name]))
 
-        if op == "assignment.create" and name:
+        if op in ("assignment.create", "discussion.create") and name:
             creates[name] = idx
-        elif op in ("assignment.update", "assignment.due") and name:
-            if any(k in change for k in ("due", "handout", "rename")):
+        elif op in ("assignment.update", "assignment.due",
+                    "discussion.update", "discussion.due") and name:
+            if any(k in change for k in ("due", "handout", "rename", "module")):
                 disturbs[name] = idx
-        elif op == "assignment.delete" and name:
+        elif op in ("assignment.delete", "discussion.delete") and name:
             disturbs[name] = idx
 
     if new_modules and any(c["op"] in ("assignment.create", "assignment.update",
@@ -3480,6 +3829,12 @@ def parse_args(argv):
                    help="the last day of class, used as the 'available until' date for "
                         "assignments this run creates. Without it the date is read off the "
                         "assignments already in the shell.")
+    p.add_argument("--lock-days", type=int, default=None, metavar="N",
+                   help="the syllabus's deliverable_lock_days. A new assignment or discussion "
+                        "closes N days after it is due, and a moved due date moves its lock "
+                        "date too, never past the last class day (--last-class-date, else the "
+                        "latest lock date in the shell). Under --generate the value is read "
+                        "from the syllabus unless this overrides it.")
     p.add_argument("--check", action="store_true",
                    help="parse and validate the document locally; contact Canvas not at all")
     return p.parse_args(argv)
@@ -3494,6 +3849,7 @@ def main(argv=None):
     if args.generate:
         canvas = connect(args)
         canvas.group_set = args.group_set
+        canvas.lock_days = args.lock_days
         try:
             return generate(canvas, args.markdown, modules=not args.no_modules,
                             homepage=args.homepage)
@@ -3551,6 +3907,9 @@ def main(argv=None):
     canvas.group_set = args.group_set
     canvas.modules_enabled = not args.no_modules
     canvas.last_class_date = args.last_class_date
+    if args.lock_days is not None and args.lock_days < 0:
+        die("--lock-days must not be negative")
+    canvas.lock_days = args.lock_days
     print("Course %s: %s\n" % (canvas.course.id, getattr(canvas.course, "name", "?")))
     if args.no_modules:
         print("--no-modules: the modules page will not be touched.\n")
@@ -3570,7 +3929,7 @@ def main(argv=None):
 
     risky = [
         c for c, _, _ in plan
-        if c["op"] == "assignment.delete" and c.get("_submissions") != 0
+        if c["op"] in ("assignment.delete", "discussion.delete") and c.get("_submissions") != 0
     ]
     if risky and not args.allow_delete_with_submissions:
         die("refusing to delete %d assignment(s) that have submissions: %s\n"

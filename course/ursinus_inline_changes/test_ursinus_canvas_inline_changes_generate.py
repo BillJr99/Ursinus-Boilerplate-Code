@@ -102,6 +102,7 @@ class FakeModule:
         position = fields.pop("position", None)
         item = SimpleNamespace(id=next(_ids), **fields)
         item.delete = lambda: self.entries.remove(item)
+        item.edit = lambda module_item: [setattr(item, k, v) for k, v in module_item.items()]
         index = len(self.entries) if position is None else int(position) - 1
         self.entries.insert(index, item)
         for number, entry in enumerate(self.entries, 1):
@@ -126,11 +127,37 @@ class FakeAssignment(SimpleNamespace):
         return []
 
 
+class FakeTopic(SimpleNamespace):
+    """A graded discussion topic; its grade and dates live on its assignment."""
+
+    def __init__(self, course, assignment, fields):
+        super().__init__(id=next(_ids), title=fields["title"], message=fields.get("message"),
+                         published=fields.get("published"), lock_at=fields.get("lock_at"),
+                         assignment_id=assignment.id, assignment=assignment,
+                         discussion_subentry_count=0, updates=[], deleted=False)
+        self._course = course
+
+    def update(self, **fields):
+        self.updates.append(fields)
+        block = fields.pop("assignment", {})
+        for key, value in fields.items():
+            setattr(self, key, value)
+        for key, value in block.items():
+            setattr(self.assignment, key, value)
+        if "title" in fields:
+            self.assignment.name = fields["title"]
+
+    def delete(self):
+        self._course.topics.remove(self)
+        self._course.assignments.remove(self.assignment)
+        self.deleted = True
+
+
 class FakeCourse:
     id, name = 4242, "CS 100 Testing"
 
     def __init__(self):
-        self.modules, self.assignments = [], []
+        self.modules, self.assignments, self.topics = [], [], []
         self.categories = []
         self.category_reads = 0
 
@@ -156,6 +183,28 @@ class FakeCourse:
         module = FakeModule(inputdict["name"], inputdict.get("published", False))
         self.modules.append(module)
         return module
+
+    def get_modules(self):
+        return iter(self.modules)
+
+    def get_discussion_topics(self):
+        return iter(self.topics)
+
+    def get_discussion_topic(self, topic_id):
+        return next(t for t in self.topics if t.id == topic_id)
+
+    def create_discussion_topic(self, **fields):
+        """A graded topic, plus the assignment Canvas keeps for its grade and dates."""
+        block = fields.get("assignment") or {}
+        assignment = FakeAssignment(id=next(_ids), name=fields["title"],
+                                    due_at=block.get("due_at"), lock_at=block.get("lock_at"),
+                                    points_possible=block.get("points_possible"),
+                                    description=None, group_category_id=None,
+                                    has_submitted_submissions=False, edits=[])
+        self.assignments.append(assignment)
+        topic = FakeTopic(self, assignment, fields)
+        self.topics.append(topic)
+        return topic
 
     def create_assignment(self, inputdict):
         assignment = FakeAssignment(id=next(_ids), name=inputdict["name"],
@@ -250,7 +299,7 @@ class GenerateModulesTests(unittest.TestCase):
                          [m["name"] for m in plan["modules"]])
         for planned, live in zip(plan["modules"], self.course.modules):
             got = [{k: v for k, v in vars(i).items()
-                    if k not in ("id", "position", "delete", "content_id")}
+                    if k not in ("id", "position", "delete", "edit", "content_id")}
                    for i in live.entries]
             self.assertEqual(got, [e["payload"] for e in planned["items"]], planned["name"])
         reading = self.item(INTRO, "Chapter 1")
@@ -872,6 +921,286 @@ class ItemOpsTests(unittest.TestCase):
 
     def test_item_update_requires_a_field(self):
         self.assertEqual(changes.item_update_fields({"title": "x"}), {})
+
+
+LOCK_SYLLABUS = """---
+info:
+  course_number: CS 100
+  course_title: Testing
+  course_start_date: 2026/08/24
+  course_end_date: 2026/12/11
+  course_homepage: https://example.edu/course
+  deliverable_lock_days: 10
+  late_penalty_per_period: 10
+  late_penalty_period: day
+  class_meets_days:
+    isM: true
+    isT: false
+    isW: true
+    isR: false
+    isF: false
+    isS: false
+    isU: false
+  class_meets_locations: []
+schedule:
+  - week: 0
+    date: 1
+    title: Recursion
+    deliverables:
+      - dtitle: "Lab 2 Due"
+      - dtitle: "Informal Writing 1 Due"
+        dlink: assignments/informal1
+        points: 20
+        discussionboard: true
+  - week: 15
+    date: 1
+    title: Wrap up
+    deliverables:
+      - dtitle: "Final Due"
+---
+"""
+
+PAGE = """---
+title: "Informal Writing: First Thoughts"
+---
+What surprised you this week?
+
+Reply to two classmates.
+"""
+
+LAB_LOCK = "2026-09-06T03:59:59Z"       # Wed Aug 26 + 10 days = Sep 5, at the 11:59 PM EDT convention
+FINAL_LOCK = "2026-12-12T04:59:59Z"     # Dec 9 + 10 days passes Dec 11, the last class day: capped
+
+
+class LockAndDiscussionTests(unittest.TestCase):
+    """deliverable_lock_days and discussionboard: true, through the deploy and the change tool."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        os.makedirs(os.path.join(self.tmp.name, "_pages", "assignments"))
+        self.syllabus = os.path.join(self.tmp.name, "_pages", "syllabus.md")
+        with open(os.path.join(self.tmp.name, "_pages", "assignments", "informal1.md"), "w") as fh:
+            fh.write(PAGE)
+        here = os.getcwd()
+        os.chdir(self.tmp.name)
+        self.addCleanup(os.chdir, here)
+        network = patch("socket.socket.connect", side_effect=AssertionError("no network"))
+        network.start()
+        self.addCleanup(network.stop)
+        for patcher in quiet("delete_old_data", "add_discussion_topic", "create_calendar_event",
+                             "create_late_policy", "reconcile_attendance_grade",
+                             "add_assignments_to_groups", "delete_assignment_group_by_name",
+                             "create_assignmentgroup", "create_rubric"):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        sleep = patch.object(changes, "sleep_for_rate_limit")
+        sleep.start()
+        self.addCleanup(sleep.stop)
+
+    def deploy(self, text):
+        with open(self.syllabus, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        self.course = FakeCourse()
+        with contextlib.redirect_stdout(io.StringIO()):
+            deploy.process_markdown(self.syllabus, None, self.course, self.course.id, HOMEPAGE)
+
+    def canvas(self, lock_days=None, last_class_date=None):
+        canvas = changes.Canvas.__new__(changes.Canvas)
+        canvas.course = self.course
+        canvas._assignments = list(self.course.assignments)
+        canvas._modules = list(self.course.modules)
+        canvas._groups, canvas._items, canvas._lock_at = None, {}, False
+        canvas._discussions = None
+        canvas.modules_enabled, canvas.unfiled = True, []
+        canvas.last_class_date, canvas.lock_days = last_class_date, lock_days
+        return canvas
+
+    def assignment(self, name):
+        return next(a for a in self.course.assignments if a.name == name)
+
+    def run_op(self, canvas, **change):
+        change.setdefault("_index", 1)
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            lines, action = changes.plan_operation(canvas, change)
+            return lines, action()
+
+    # -- the deploy ----------------------------------------------------------
+
+    def test_deploy_locks_after_the_lock_days_and_caps_at_the_last_class_day(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.assertEqual(self.assignment("Lab 2").lock_at, LAB_LOCK)
+        self.assertEqual(self.assignment("Final").lock_at, FINAL_LOCK)
+
+    def test_deploy_without_lock_days_locks_on_the_last_class_day(self):
+        self.deploy(LOCK_SYLLABUS.replace("  deliverable_lock_days: 10\n", ""))
+        self.assertEqual(self.assignment("Lab 2").lock_at, FINAL_LOCK)
+        self.assertEqual(self.assignment("Final").lock_at, FINAL_LOCK)
+
+    def test_lock_days_may_sit_at_the_top_of_the_front_matter(self):
+        text = LOCK_SYLLABUS.replace("  deliverable_lock_days: 10\n", "")
+        self.deploy(text.replace("info:\n", "deliverable_lock_days: 10\ninfo:\n", 1))
+        self.assertEqual(self.assignment("Lab 2").lock_at, LAB_LOCK)
+
+    def test_deploy_makes_a_graded_discussion_from_the_pages_file(self):
+        self.deploy(LOCK_SYLLABUS)
+        (topic,) = self.course.topics
+        self.assertEqual(topic.title, "Informal Writing: First Thoughts")
+        self.assertIn("What surprised you this week?", topic.message)
+        self.assertIn("https://example.edu/course/assignments/informal1", topic.message)
+        self.assertEqual((topic.assignment.points_possible, topic.assignment.due_at,
+                          topic.assignment.lock_at), (20, "2026-08-27T03:59:59Z", "2026-09-06T03:59:59Z"))
+        # not an assignment submission: nothing is named for the deliverable itself
+        self.assertNotIn("Informal Writing 1", [a.name for a in self.course.assignments])
+        item = self.item("Wed, Aug 26, 2026 - Recursion", "Informal Writing: First Thoughts")
+        self.assertEqual((item.type, item.content_id), ("Discussion", topic.id))
+
+    def item(self, module, title):
+        mod = next(m for m in self.course.modules if m.name == module)
+        return next(i for i in mod.entries if i.title == title)
+
+    # -- --generate ------------------------------------------------------------
+
+    def generate(self, canvas):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            changes.generate(canvas, self.syllabus, modules=False)
+        return yaml.safe_load(out.getvalue())["changes"] or []
+
+    def test_generate_is_quiet_for_a_deployed_shell(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.assertEqual(self.generate(self.canvas()), [])
+
+    def test_generate_creates_a_missing_discussion_and_locks_by_days(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.course.topics.clear()
+        self.course.assignments[:] = [a for a in self.course.assignments
+                                      if a.name != "Informal Writing: First Thoughts"]
+        ops = self.generate(self.canvas())
+        self.assertEqual([o["op"] for o in ops], ["discussion.create"])
+        self.assertEqual(ops[0]["page"], os.path.join("_pages", "assignments", "informal1.md"))
+        self.assertEqual((ops[0]["name"], ops[0]["lock"]),
+                         ("Informal Writing: First Thoughts", "2026-09-06T03:59:59Z"))
+
+    def test_generate_moves_a_drifted_due_date_with_its_lock_date(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.assignment("Lab 2").due_at = "2026-08-20T03:59:59Z"
+        (op,) = self.generate(self.canvas())
+        self.assertEqual((op["op"], op["name"], op["lock"]), ("assignment.due", "Lab 2", LAB_LOCK))
+
+    # -- the change tool: lock dates ---------------------------------------------
+
+    def test_new_assignment_closes_lock_days_after_it_is_due(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas(lock_days=10)
+        self.run_op(canvas, op="assignment.create", name="Extra Lab", due="2026-10-01")
+        # Oct 1 + 10 days = Oct 11, 11:59 PM EDT
+        self.assertEqual(self.assignment("Extra Lab").lock_at, "2026-10-12T03:59:59Z")
+
+    def test_new_assignment_is_capped_at_the_last_class_day(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas(lock_days=10)
+        self.run_op(canvas, op="assignment.create", name="Late Lab", due="2026-12-08")
+        self.assertEqual(self.assignment("Late Lab").lock_at, FINAL_LOCK)
+
+    def test_last_class_date_overrides_the_shell_when_capping(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas(lock_days=10, last_class_date="2026-10-05")
+        self.run_op(canvas, op="assignment.create", name="Early Cap", due="2026-10-01")
+        self.assertEqual(self.assignment("Early Cap").lock_at, "2026-10-06T03:59:59Z")
+
+    def test_without_lock_days_the_old_default_stands(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.run_op(self.canvas(), op="assignment.create", name="Plain", due="2026-08-30")
+        self.assertEqual(self.assignment("Plain").lock_at, LAB_LOCK)   # the shell's most common lock
+
+    def test_a_moved_due_date_moves_the_lock_date(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas(lock_days=10)
+        self.run_op(canvas, op="assignment.due", name="Lab 2", due="2026-09-15")
+        lab = self.assignment("Lab 2")
+        self.assertEqual(lab.edits[-1]["lock_at"], "2026-09-26T03:59:59Z")
+        self.assertEqual(lab.lock_at, "2026-09-26T03:59:59Z")
+
+    def test_an_explicit_lock_beats_the_rule_on_a_move(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.run_op(self.canvas(lock_days=10), op="assignment.due", name="Lab 2",
+                    due="2026-09-15", lock="2026-09-16")
+        self.assertEqual(self.assignment("Lab 2").lock_at, "2026-09-17T03:59:59Z")
+
+    # -- the change tool: discussions --------------------------------------------
+
+    def test_discussion_create_reads_the_page_and_files_the_item(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas(lock_days=10)
+        lines, _ = self.run_op(canvas, op="discussion.create", name="Informal Writing 2",
+                               page=os.path.join("_pages", "assignments", "informal1.md"),
+                               points=15, due="2026-09-02")
+        topic = next(t for t in self.course.topics if t.id != self.course.topics[0].id)
+        self.assertEqual(topic.title, "Informal Writing 2")   # an explicit name is kept
+        self.assertIn("Reply to two classmates", topic.message)
+        self.assertEqual((topic.assignment.points_possible, topic.assignment.lock_at),
+                         (15, "2026-09-13T03:59:59Z"))
+        self.assertTrue(any("creates graded discussion" in l or "create graded discussion" in l
+                            for l in lines))
+
+    def test_discussion_create_refuses_a_duplicate_title(self):
+        self.deploy(LOCK_SYLLABUS)
+        with self.assertRaises(SystemExit):
+            self.run_op(self.canvas(), op="discussion.create",
+                        name="Informal Writing: First Thoughts", due="2026-09-02")
+
+    def test_discussion_update_changes_text_points_and_published(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.run_op(self.canvas(), op="discussion.update", name="Informal Writing: First",
+                    message="<p>New prompt</p>", points=30, published=False)
+        (topic,) = self.course.topics
+        self.assertEqual((topic.message, topic.published, topic.assignment.points_possible),
+                         ("<p>New prompt</p>", False, 30.0))
+
+    def test_discussion_due_moves_the_date_the_lock_and_the_module_item(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas(lock_days=10)
+        _, result = self.run_op(canvas, op="discussion.due", name="Informal Writing: First",
+                                due="2026-12-09")
+        (topic,) = self.course.topics
+        self.assertEqual((topic.assignment.due_at, topic.assignment.lock_at),
+                         ("2026-12-10T04:59:59Z", FINAL_LOCK))
+        self.assertIn("moved", result)
+        wrap = next(m for m in self.course.modules if m.name.endswith("Wrap up"))
+        self.assertTrue(any(i.type == "Discussion" and i.content_id == topic.id for i in wrap.entries))
+
+    def test_discussion_update_renames_its_module_item(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.run_op(self.canvas(), op="discussion.update", name="Informal Writing: First",
+                    rename="Informal Writing: Renamed")
+        self.assertEqual(self.course.topics[0].title, "Informal Writing: Renamed")
+        self.item("Wed, Aug 26, 2026 - Recursion", "Informal Writing: Renamed")
+
+    def test_discussion_delete_removes_the_topic_and_its_module_item(self):
+        self.deploy(LOCK_SYLLABUS)
+        canvas = self.canvas()
+        lines, result = self.run_op(canvas, op="discussion.delete", name="Informal Writing: First")
+        self.assertEqual(self.course.topics, [])
+        recursion = next(m for m in self.course.modules if m.name.endswith("Recursion"))
+        self.assertFalse(any(i.type == "Discussion" for i in recursion.entries))
+        self.assertIn("deleted discussion", result)
+
+    def test_discussion_ops_parse_and_name_a_title(self):
+        doc = changes.parse_document(
+            "changes:\n  - op: discussion.create\n    title: Prompt\n    due: 2026-09-02\n")
+        self.assertEqual(doc[0]["name"], "Prompt")
+        with self.assertRaises(SystemExit):
+            changes.parse_document("changes:\n  - op: discussion.bogus\n")
+
+    def test_discussion_delete_with_replies_needs_the_submission_flag(self):
+        self.deploy(LOCK_SYLLABUS)
+        self.course.topics[0].discussion_subentry_count = 3
+        change = {"op": "discussion.delete", "name": "Informal Writing: First", "_index": 1}
+        with contextlib.redirect_stdout(io.StringIO()):
+            lines, _ = changes.plan_operation(self.canvas(), change)
+        self.assertEqual(change["_submissions"], 3)
+        self.assertTrue(any("3 replies" in l for l in lines))
 
 
 if __name__ == "__main__":

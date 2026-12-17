@@ -11,8 +11,72 @@ git submodule update --remote --merge
 
 `.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
+
+## Lock dates (deliverable_lock_days)
+
+Set `deliverable_lock_days` in the syllabus front matter, under `info:` (a top-level key also works):
+
+```yaml
+info:
+  deliverable_lock_days: 10
+```
+
+Each assignment then closes ("available until" in Canvas) that many days after it is due, but never
+after the last class day:
+
+    lock date = min(due date + deliverable_lock_days, last class day)
+
+Without the variable, assignments close on the last class day, as they always did. The last class day is
+`info.course_end_date`. A value that is not a whole number, or is negative, stops the script with an error.
+Quizzes follow the same rule. Every Canvas script reads the variable through `course/canvas_deliverables.py`:
+
+- `ursinus_canvas.py` sets `lock_at` on every assignment and quiz it creates.
+- `ursinus_canvas_update_schedule_inplace.py` sets `lock_at` along with `due_at` when it moves dates.
+  Its dry run lists both values for every assignment.
+- `ursinus_canvas_inline_changes.py` reads the variable from the syllabus under `--generate`, so each generated
+  `assignment.create` carries the right `lock:` and each `assignment.due` carries a `lock:` that moves with the
+  new due date. When you apply a hand-written document, pass `--lock-days N` (the same number) so that a new
+  assignment or discussion gets its lock date, and a moved due date moves its lock date. The cap is
+  `--last-class-date`, or else the latest lock date already in the shell. A `lock:` on an operation always wins.
+
+## Graded discussion boards
+
+A deliverable with `discussionboard: true` becomes a graded Canvas discussion instead of an assignment
+submission:
+
+```yaml
+deliverables:
+  - dtitle: "Informal Writing 1 Due"
+    dlink: assignments/informal1
+    points: 20
+    discussionboard: true
+```
+
+The topic's title and description come from the deliverable's `_pages` file, which is `_pages/<dlink>.md`
+unless `discussionpath: _pages/other.md` names another. The page's `title` front matter becomes the topic title
+(the deliverable's own title is used when the page has none), and the page body becomes the description, with a
+link to the page. Points, the due date and the lock date work as they do for an assignment, and the module item is a
+Discussion item on the due day. A full deployment creates the topic, the update-schedule script moves its dates
+and files it in its module, and the inline-changes script changes it with JSON:
+
+```json
+{"changes": [
+  {"op": "discussion.create", "name": "Informal Writing 2", "page": "_pages/assignments/informal2.md",
+   "points": 20, "due": "2026-09-16"},
+  {"op": "discussion.update", "name": "Informal Writing 2", "message": "<p>New prompt</p>", "points": 25},
+  {"op": "discussion.due", "name": "Informal Writing 2", "due": "2026-09-23"},
+  {"op": "discussion.delete", "name": "Informal Writing 2"}
+]}
+```
+
+`discussion.due` moves the due date, the lock date and the module item together; `discussion.update` also takes
+`rename`, `page`, `message`, `published`, `unlock`, `lock` and `module`. `discussion.delete` refuses a topic that has
+replies unless `--allow-delete-with-submissions` is given. Under `--generate`, a missing discussion becomes a
+`discussion.create`, and drifted dates become `discussion.due`.
+
+A rule for these scripts: when one gains a feature, they all do, and the inline-changes JSON can change it too.
 
 ## Canvas group assignments
 

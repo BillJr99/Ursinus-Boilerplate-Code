@@ -7,6 +7,12 @@ Update Canvas assignment due dates and reorder modules from a syllabus Markdown 
 - Computes calendar dates from course_start_date and class meeting pattern.
 - Sets Canvas assignment due dates for any deliverables whose titles end with "Due".
 - Reorders Canvas Modules to match the chronological order of the syllabus schedule.
+- Sets each assignment's lock date (lock_at, "available until") with its due date:
+  min(due + deliverable_lock_days, last class day), or the last class day when the syllabus
+  has no deliverable_lock_days (see canvas_deliverables.py).
+- A deliverable with `discussionboard: true` is a graded discussion. It is found under the
+  title of its `_pages` file, gets its due and lock dates through its assignment, and is
+  filed in its module as a Discussion item.
 
 Assumptions
 -----------
@@ -89,6 +95,11 @@ from typing import Any, Dict, List, Optional, Tuple
 import yaml
 from dateutil import tz
 import requests
+
+# canvas_deliverables.py sits beside this script and holds the rules every Ursinus Canvas script
+# shares: deliverable_lock_days and graded discussion boards
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import canvas_deliverables as cdl
 
 # Utilities
 
@@ -184,12 +195,15 @@ class Deliverable:
     week: int
     ordinal_in_week: int
     due: bool
+    discussion: bool = False  # discussionboard: true, a graded discussion instead of a submission
 
 @dataclass
 class SyllabusPlan:
     meetings: List[Meeting]
     deliverables_due: List[Deliverable]
     deliverables_handed_out: List["Deliverable"]
+    lock_days: Optional[int] = None          # deliverable_lock_days; None closes on the last class day
+    last_class_day: Optional[date] = None    # info.course_end_date
 
 def _sorted_meeting_dates(plan: "SyllabusPlan") -> List[date]:
     return sorted({m.date for m in plan.meetings})
@@ -278,7 +292,7 @@ def _as_items_list(obj: Any, default_prefix: Optional[str] = None) -> List[Dict[
                 out.append(rec)
     return out
 
-def _extract_plan(fm: Dict[str, Any]) -> SyllabusPlan:
+def _extract_plan(fm: Dict[str, Any], pages_root: str = ".") -> SyllabusPlan:
     info = fm.get("info", {})
     course_start = _parse_date_yyyy_slash_mm_slash_dd(info["course_start_date"])
     active_days = _active_days_from(fm)
@@ -347,7 +361,13 @@ def _extract_plan(fm: Dict[str, Any]) -> SyllabusPlan:
             dtitle = (d.get("dtitle", "") or "").strip()
             if not dtitle:
                 continue
-            if re.search(r"\bDue\b$", dtitle, flags=re.IGNORECASE):
+            if re.search(r"\bDue\b$", dtitle, flags=re.IGNORECASE) and cdl.is_discussion(d):
+                # Canvas names a graded discussion after its _pages file, so that is the name to find
+                base = re.sub(r"\s+Due$", "", dtitle, flags=re.IGNORECASE)
+                page_title, _ = cdl.read_discussion_page(cdl.discussion_page_path(d, pages_root), base)
+                deliverables_due.append(Deliverable(title=page_title + " Due", week=w, ordinal_in_week=ordinal,
+                                                    due=True, discussion=True))
+            elif re.search(r"\bDue\b$", dtitle, flags=re.IGNORECASE):
                 deliverables_due.append(Deliverable(title=dtitle, week=w, ordinal_in_week=ordinal, due=True))
             elif re.search(r"\bHanded\s+Out\b$", dtitle, flags=re.IGNORECASE):
                 deliverables_handed_out.append(Deliverable(title=dtitle, week=w, ordinal_in_week=ordinal, due=False))
@@ -360,6 +380,9 @@ def _extract_plan(fm: Dict[str, Any]) -> SyllabusPlan:
         meetings=meetings,
         deliverables_due=deliverables_due,
         deliverables_handed_out=deliverables_handed_out,
+        lock_days=cdl.lock_days(fm),
+        last_class_day=(_parse_date_yyyy_slash_mm_slash_dd(info["course_end_date"])
+                        if info.get("course_end_date") else None),
     )
 
 # Canvas client (requests-only to keep surface small for this utility)
@@ -577,6 +600,28 @@ def due_date_for(d: Deliverable, plan: SyllabusPlan) -> date:
             return m.date
     raise ValueError(f"Meeting not found for deliverable {d.title} (week {d.week} ordinal {d.ordinal_in_week})")
 
+def _deadline_instant(eff_date: date, tz_name: str) -> str:
+    """11:59 PM local on the day before eff_date, as UTC: 03:59:59Z in daylight time, else 04:59:59Z."""
+    hour, minute = (3, 59) if _local_is_dst(eff_date, tz_name) else (4, 59)
+    return datetime(eff_date.year, eff_date.month, eff_date.day, hour, minute, 59,
+                    tzinfo=tz.UTC).isoformat().replace("+00:00", "Z")
+
+def build_lock_map(plan: SyllabusPlan, tz_name: str) -> Dict[str, str]:
+    """
+    Mapping: normalized assignment name -> ISO8601 Z (UTC) lock_at ("available until").
+    The lock day is min(due + deliverable_lock_days, last class day), or the last class day when
+    the syllabus sets no deliverable_lock_days; the instant follows the due date convention
+    (meeting day + 1, 11:59 PM local). Empty when the syllabus has no course_end_date.
+    """
+    lock_map: Dict[str, str] = {}
+    if plan.last_class_day is None:
+        return lock_map
+    for d in plan.deliverables_due:
+        base_date = due_date_for(d, plan)
+        lock_day = cdl.lock_date(base_date, plan.last_class_day, plan.lock_days)
+        lock_map[_norm(_strip_markers(d.title))] = _deadline_instant(lock_day + timedelta(days=1), tz_name)
+    return lock_map
+
 def build_due_map(plan: SyllabusPlan, tz_name: str) -> Dict[str, str]:
     """
     Mapping: normalized assignment name -> ISO8601 Z (UTC) due_at
@@ -588,12 +633,7 @@ def build_due_map(plan: SyllabusPlan, tz_name: str) -> Dict[str, str]:
     for d in plan.deliverables_due:
         base_date = due_date_for(d, plan)
         eff_date = base_date + timedelta(days=1)  # +1 day
-        if _local_is_dst(eff_date, tz_name):
-            # 03:59:59Z
-            due_iso = datetime(eff_date.year, eff_date.month, eff_date.day, 3, 59, 59, tzinfo=tz.UTC).isoformat().replace("+00:00", "Z")
-        else:
-            # 04:59:59Z
-            due_iso = datetime(eff_date.year, eff_date.month, eff_date.day, 4, 59, 59, tzinfo=tz.UTC).isoformat().replace("+00:00", "Z")
+        due_iso = _deadline_instant(eff_date, tz_name)
 
         # NOTE: use generalized marker stripping (leading label + trailing markers), then normalize
         key = _norm(_strip_markers(d.title))
@@ -805,8 +845,11 @@ def rebuild_all_modules(client: CanvasClient, plan: SyllabusPlan, tz_name: str, 
         if key in attached_assignments:
             actions.append(f"[skip] Assignment '{a.get('name')}' already in module id={mod_id}")
             return
+        # a graded discussion is filed as a Discussion item pointing at its topic
+        topic = a.get("discussion_topic") or {}
+        item_type, content_id = ("Discussion", topic["id"]) if topic.get("id") else ("Assignment", a["id"])
         if apply:
-            created = client.create_module_item(mod_id, type="Assignment", content_id=a["id"], published=True)
+            created = client.create_module_item(mod_id, type=item_type, content_id=content_id, published=True)
             if created:
                 attached_assignments.add(key)
                 _publish_item(mod_id, created["id"], a.get("name",""))
@@ -922,22 +965,40 @@ def rebuild_all_modules(client: CanvasClient, plan: SyllabusPlan, tz_name: str, 
 
     return actions
 
-def apply_due_dates(client: CanvasClient, due_map: Dict[str, str], apply: bool) -> List[str]:
+def apply_due_dates(client: CanvasClient, due_map: Dict[str, str], apply: bool,
+                    lock_map: Optional[Dict[str, str]] = None) -> List[str]:
+    """Set due_at, and lock_at when lock_map has one, on the matching assignments.
+
+    A graded discussion's grade, due date and lock date live on the assignment Canvas keeps for
+    it, so the same assignment update covers it."""
     actions: List[str] = []
     assignments = client.list_assignments()
+    lock_map = lock_map or {}
 
     for key, iso_due in due_map.items():
         a = find_best_assignment_match(assignments, key)
         if not a:
             actions.append(f"[warn] No Canvas assignment matched '{key}'")
             continue
+        fields: Dict[str, str] = {}
         current_due = a.get("due_at")
         if current_due == iso_due:
             actions.append(f"[skip] '{a.get('name')}' due_at already {iso_due}")
+        else:
+            actions.append(f"[update] '{a.get('name')}' due_at: {current_due} -> {iso_due}")
+            fields["due_at"] = iso_due
+        iso_lock = lock_map.get(key)
+        if iso_lock:
+            current_lock = a.get("lock_at")
+            if current_lock == iso_lock:
+                actions.append(f"[skip] '{a.get('name')}' lock_at already {iso_lock}")
+            else:
+                actions.append(f"[update] '{a.get('name')}' lock_at: {current_lock} -> {iso_lock}")
+                fields["lock_at"] = iso_lock
+        if not fields:
             continue
-        actions.append(f"[update] '{a.get('name')}' due_at: {current_due} -> {iso_due}")
         if apply:
-            updated = client.update_assignment(a["id"], due_at=iso_due)
+            updated = client.update_assignment(a["id"], **fields)
             if not updated:
                 actions.append(f"[error] Failed to update assignment id={a['id']}")
     return actions
@@ -969,20 +1030,23 @@ def main(argv: Optional[List[str]] = None) -> int:
         with open(args.syllabus_md, "r", encoding="utf-8") as f:
             md_text = f.read()
         fm, _ = _split_frontmatter(md_text)
-        plan = _extract_plan(fm)
+        folder = os.path.dirname(os.path.abspath(args.syllabus_md))
+        pages_root = os.path.dirname(folder) if os.path.basename(folder) == "_pages" else os.getcwd()
+        plan = _extract_plan(fm, pages_root)
 
         due_map = build_due_map(plan, tz_name)
+        lock_map = build_lock_map(plan, tz_name)
 
         print("Planned assignment due dates (normalized_name -> iso_due):")
         for k, v in due_map.items():
-            print(f"  - {k} -> {v}")
+            print(f"  - {k} -> {v}  (lock_at {lock_map.get(k, 'unchanged')})")
         print()
 
         client = CanvasClient(api_url, token, str(course_id))
         actions: List[str] = []
 
         # 1) Update due dates
-        actions += apply_due_dates(client, due_map, args.apply)
+        actions += apply_due_dates(client, due_map, args.apply, lock_map)
         # 2) Rebuild modules (now passes base_url) and populate
         actions += rebuild_all_modules(
             client,

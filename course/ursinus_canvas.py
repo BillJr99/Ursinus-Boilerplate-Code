@@ -20,6 +20,7 @@ import yaml
 import os
 import traceback
 
+import canvas_deliverables as cdl
 from canvas_group_sets import (
     ensure_group_set, find_group_set, group_set_name, syllabus_group_assignments,
     verify_assignment_group_set,
@@ -595,6 +596,17 @@ def add_discussion_topic(course, inputdict):
         
     course.create_discussion_topic(**inputdict)
     
+# A graded discussion is a discussion topic with an assignment block (see
+# canvas_deliverables.discussion_payload). Under -s (skip assignments) an existing topic of the
+# same title is handed back instead, as create_assignment does, so a module item can still point at it.
+def create_graded_discussion(course, inputdict):
+    if skipassignments:
+        for topic in course.get_discussion_topics():
+            if topic.title == inputdict['title']:
+                return topic
+        return None
+    return course.create_discussion_topic(**inputdict)
+
 # https://canvas.instructure.com/doc/api/all_resources.html#method.content_migrations.create
 # https://canvasapi.readthedocs.io/en/stable/course-ref.html#canvasapi.course.Course.create_content_migration
 def create_quiz_content_migration(course, quiz_path, sleep_time=5):
@@ -1114,7 +1126,24 @@ def deliverable_kind(dtitle):
         return "quiz"
     return "item"
 
-def plan_modules(postdict, homepage, lia_base):
+def lock_instant(coursedt, lastclassday, lockdays):
+    """The Canvas lock_at for a deliverable due on coursedt: min(due + lockdays, last class day).
+
+    coursedt and lastclassday are datetimes on the meeting calendar. With lockdays None
+    (deliverable_lock_days absent from the syllabus) this is the last class day, as it always
+    was. Like the due date, the instant is pushed DUE_DATE_OFFSET days on so that it lands just
+    past midnight UTC, at the 11:59 PM local convention.
+    """
+    lockday = cdl.lock_date(coursedt, lastclassday, lockdays)
+    lockstr = getDateString(adddays(lockday, DUE_DATE_OFFSET))
+    return parseDateTimeCanvas(datetime.strptime(lockstr + get_local_time(lockstr), DUE_DATE_FORMAT))
+
+def discussion_pages_root(fname):
+    """The repository root that a deliverable's _pages path is relative to."""
+    folder = os.path.dirname(os.path.abspath(fname))
+    return os.path.dirname(folder) if os.path.basename(folder) == "_pages" else os.getcwd()
+
+def plan_modules(postdict, homepage, lia_base, pages_root=None):
     """Every module a deploy creates and every item it files, without touching Canvas.
 
     Returns {'modules': [...], 'sessions': [...]}. Each module is a dict with 'name',
@@ -1124,6 +1153,10 @@ def plan_modules(postdict, homepage, lia_base):
     "activity", "assignment", "deliverable", or "reading"), 'payload' (the module_item fields a
     deploy sends; an assignment's content_id is filled in once the assignment exists), and,
     for an assignment, 'name'.
+
+    A deliverable with `discussionboard: true` plans as kind "discussion" (a graded Canvas
+    discussion topic, filed as a "Discussion" module item); its title is the title of its
+    `_pages` file (pages_root, default the current folder), else the deliverable's name.
 
     'sessions' is the schedule in order, one dict per entry with 'item' (the schedule entry),
     'date', 'module', and 'steps': the deliverables and readings in the order a deploy acts on
@@ -1209,7 +1242,19 @@ def plan_modules(postdict, homepage, lia_base):
             dtitle = deliverable['dtitle']
             dlink = schedule_link(deliverable, 'dlink', lia_base)
             kind = deliverable_kind(dtitle)
-            if kind == "assignment":
+            if kind == "assignment" and cdl.is_discussion(deliverable):
+                kind = "discussion"
+            if kind == "discussion":
+                name = rchop(dtitle.strip(), " Due")
+                name, _ = cdl.read_discussion_page(
+                    cdl.discussion_page_path(deliverable, pages_root or "."), name)
+                inputdict = {}
+                inputdict['title'] = name
+                inputdict['type'] = 'Discussion'
+                inputdict['published'] = True
+                place({'kind': 'discussion', 'name': name, 'payload': inputdict,
+                       'source': deliverable, 'link': dlink}, module)
+            elif kind == "assignment":
                 # The assignment's own module item always lands on its own day; a module: tag
                 # on it moves nothing (see the deliverable branch below for what it does move).
                 name = rchop(dtitle.strip(), " Due")
@@ -1281,6 +1326,10 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
     # the last day the class actually meets, before the due date offset below: recurring events
     # have to count weeks against this, or a term ending on a Sunday picks up an extra week
     lastclassdate = enddate
+    # deliverable_lock_days: assignments close that many days after they are due, but never
+    # after the last class day; absent, they close on the last class day
+    lockdays = cdl.lock_days(postdict)
+    lastclassday = parseDate(lastclassdate)
 
     # offset the course end date by the same amount as assignments so that assignments can be due just past midnight if the grace period allows it; preserve the date string format so we can manipulate it consistently later
     enddate = getDateString(adddays(parseDate(enddate), DUE_DATE_OFFSET), fmt='%Y/%m/%d')
@@ -1348,7 +1397,7 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
     # Which modules exist, in what order, and what goes in each, is decided by plan_modules;
     # this function only carries the plan out. created maps a planned module's position to
     # the Canvas module made for it.
-    plan = plan_modules(postdict, homepage, lia_base)
+    plan = plan_modules(postdict, homepage, lia_base, discussion_pages_root(fname))
     created = {}
 
     # Standing modules for tagged items, positioned above the first class day.
@@ -1440,7 +1489,7 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
 
         # The class notes link, then the deliverables and readings, in the order planned
         for step in session['steps']:
-            if step['kind'] not in ('assignment', 'quiz'):
+            if step['kind'] not in ('assignment', 'quiz', 'discussion'):
                 # the class notes link, a handed-out deliverable, or a reading: a module
                 # item and nothing else, filed wherever the plan put it
                 add_module_item(created[step['target']['position']], dict(step['payload']))
@@ -1456,6 +1505,28 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                 points = 100                    
             
             description = dtitle.strip() 
+
+            # A graded discussion board in place of an assignment submission
+            if step['kind'] == "discussion":
+                title = step['name']
+                _, message = cdl.read_discussion_page(
+                    cdl.discussion_page_path(deliverable, discussion_pages_root(fname)), title)
+                if dlink is not None:
+                    link = makelink(addslash(homepage), stripnobool(dlink))
+                    message = message + "<p><a href=\"" + link + "\">" + link + "</a></p>"
+                duedate = getDateString(adddays(coursedt, DUE_DATE_OFFSET))
+                due_at = parseDateTimeCanvas(datetime.strptime(duedate + get_local_time(duedate), DUE_DATE_FORMAT))
+                lock_at = lock_instant(coursedt, lastclassday, lockdays)
+                payload = cdl.discussion_payload(title, message, points, due_at, lock_at)
+                printlog("Adding Graded Discussion: " + title + " due at: " + str(duedate))
+                topic = create_graded_discussion(course, payload)
+                if topic is None:
+                    printlog("Warning: no discussion named " + title + " in Canvas, so its module item was skipped.")
+                    continue
+                inputdict = dict(step['payload'])
+                inputdict['content_id'] = topic.id
+                add_module_item(created[step['target']['position']], inputdict)
+                continue
 
             # Create an Assignment Shell
             if step['kind'] == "assignment":
@@ -1487,7 +1558,7 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                     inputdict['description'] = description + " (<a href=\"" + makelink(addslash(homepage), stripnobool(dlink)) + "\">" + makelink(addslash(homepage), stripnobool(dlink)) + "</a>)"
                     
                 inputdict['due_at'] = parseDateTimeCanvas(datetime.strptime(duedate + get_local_time(duedate), DUE_DATE_FORMAT)) 
-                inputdict['lock_at'] = parseDateTimeCanvas(datetime.strptime(enddate.replace('/', '') + get_local_time(enddate), DUE_DATE_FORMAT)) # lock out assignments on the last day of the class
+                inputdict['lock_at'] = lock_instant(coursedt, lastclassday, lockdays) # close deliverable_lock_days after the due date, never past the last class day
                 inputdict['position'] = asmtidx
                 
                 printlog("Adding Assignment: " + description + " due at: " + str(duedate))
@@ -1604,7 +1675,7 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
                     inputdict['quiz_type'] = "assignment"
                     inputdict['unlock_at'] = parseDateTimeCanvas(datetime.strptime(opendate + get_local_time(opendate), DUE_DATE_FORMAT))
                     inputdict['due_at'] = parseDateTimeCanvas(datetime.strptime(duedate + get_local_time(duedate), DUE_DATE_FORMAT)) 
-                    inputdict['lock_at'] = parseDateTimeCanvas(datetime.strptime(enddate.replace('/', '') + get_local_time(enddate), DUE_DATE_FORMAT)) # lock out assignments on the last day of the class
+                    inputdict['lock_at'] = lock_instant(coursedt, lastclassday, lockdays) # close deliverable_lock_days after the due date, never past the last class day
                     inputdict['show_correct_answers'] = True
                     inputdict['published'] = True
                     inputdict['show_correct_answers_at'] = parseDateTimeCanvas(datetime.strptime(duedate + get_local_time(duedate), DUE_DATE_FORMAT)) # show quiz results after the deadline
