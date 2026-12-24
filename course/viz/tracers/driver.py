@@ -243,6 +243,11 @@ def _one(job):
 
 
 def finish(job):
+    # Each worker has its own environment. one() writes CVIZ_FIGS there, and a thread
+    # would overwrite the directory another example is still drawing into.
+    os.environ["MPLBACKEND"] = "module://cviz_mplbackend"
+    os.environ["PYTHONPATH"] = os.pathsep.join(
+        [T, os.path.join(T, "pystubs")] + [x for x in [os.environ.get("PYTHONPATH")] if x])
     try:
         res = one(job)
     except subprocess.TimeoutExpired:
@@ -263,7 +268,8 @@ def main():
     os.environ["PYTHONPATH"] = os.pathsep.join([T, os.path.join(T, "pystubs")] + [x for x in [os.environ.get("PYTHONPATH")] if x])
     jobs = json.load(open("/work/jobs.json"))
     os.makedirs(OUT, exist_ok=True)
-    # Examples run in child processes. Threads only wait. Unset or 1 stays one at a time.
+    # Examples run in child processes. Unset or 1 stays one at a time.
+    # Separate processes so each example keeps its own CVIZ_FIGS directory.
     try:
         workers = int(os.environ.get("CODE_VIZ_JOBS") or "1")
     except ValueError:
@@ -272,7 +278,7 @@ def main():
         for job in jobs:
             finish(job)
         return
-    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+    with concurrent.futures.ProcessPoolExecutor(max_workers=workers) as pool:
         list(pool.map(finish, jobs))
 
 

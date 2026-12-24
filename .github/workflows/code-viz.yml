@@ -99,8 +99,12 @@ jobs:
               *[!0-9a-fA-F]*) echo "::error::tool_sha must be a hex commit"; exit 1 ;;
             esac
             if ! git -C "$RUNNER_TEMP/cv" cat-file -e "$TOOL_SHA^{commit}" 2>/dev/null; then
-              echo "::error::tool_sha $TOOL_SHA is not in Ursinus-Boilerplate-Code"
-              exit 1
+              # A side branch is not in a clone of the default branch. GitHub serves a
+              # reachable commit by SHA.
+              git -C "$RUNNER_TEMP/cv" fetch -q origin "$TOOL_SHA" || {
+                echo "::error::tool_sha $TOOL_SHA is not in Ursinus-Boilerplate-Code"
+                exit 1
+              }
             fi
             git -C "$RUNNER_TEMP/cv" checkout -q "$TOOL_SHA"
           else
