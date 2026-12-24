@@ -344,6 +344,7 @@ Runs every labeled example and manifest entry and writes the viewer site to `viz
 | option | meaning |
 |---|---|
 | `--page P`, `--lang L` | only that page or language |
+| `--jobs N` | run N examples at once in each runner container (1 to 8, default 1). 1 keeps one CPU and 1g |
 | `--check` | exit 1 when an example stopped running (error where it used to run) |
 | `--strict` | with `--check`, also exit 1 when an output changed |
 | `--update-expected` | accept today's outputs as the expected ones |
@@ -802,6 +803,10 @@ workflow token starts no other workflow; it only does so when the repo has `code
    usual). Recorded agent examples are not re-run; their committed recordings are kept. When an
    example stopped running it fails and commits nothing; a changed output is listed in the log
    (expected outputs are only rewritten by `build --update-expected`, run by hand).
+   A caller may pass `jobs` (1 to 8, default 1) so each runner container runs that many examples
+   at once. `1` is the old cap: one CPU and 1g of memory. `tool_sha` selects the Boilerplate
+   commit for this command; empty keeps the course `code` submodule. `publish` defaults to on;
+   `0` still runs the build and the outside-`viz/` check and does not push.
 4. Refuses to commit, and fails, when anything outside `viz/` changed, so pages, syllabi, decks,
    `files/` and the other submodules are never touched by CI.
 5. Publishes `viz/`, then starts "Deploy GitHub Pages" (`build-pages.yml`) by hand, since a push

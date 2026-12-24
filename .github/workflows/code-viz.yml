@@ -33,6 +33,22 @@ name: code-viz build
 
 on:
   workflow_call:
+    inputs:
+      jobs:
+        description: Examples to run at once in each runner container (1 to 8).
+        required: false
+        type: string
+        default: "1"
+      tool_sha:
+        description: Boilerplate commit for code-viz. Empty uses the course code submodule.
+        required: false
+        type: string
+        default: ""
+      publish:
+        description: 0 runs the build and the outside-viz check and does not push.
+        required: false
+        type: string
+        default: "1"
 
 jobs:
   build:
@@ -74,15 +90,28 @@ jobs:
 
       - name: Get code-viz
         if: steps.any.outputs.go == '1'
+        env:
+          TOOL_SHA: ${{ inputs.tool_sha }}
         run: |
-          SHA=$(git ls-tree HEAD code | awk '$2 == "commit" {print $3}')
           git clone -q https://github.com/BillJr99/Ursinus-Boilerplate-Code.git "$RUNNER_TEMP/cv"
-          if [ -n "$SHA" ]; then
-            if ! git -C "$RUNNER_TEMP/cv" cat-file -e "$SHA^{commit}" 2>/dev/null; then
-              echo "::error::the code submodule points at $SHA, which is not in Ursinus-Boilerplate-Code"
+          if [ -n "$TOOL_SHA" ]; then
+            case "$TOOL_SHA" in
+              *[!0-9a-fA-F]*) echo "::error::tool_sha must be a hex commit"; exit 1 ;;
+            esac
+            if ! git -C "$RUNNER_TEMP/cv" cat-file -e "$TOOL_SHA^{commit}" 2>/dev/null; then
+              echo "::error::tool_sha $TOOL_SHA is not in Ursinus-Boilerplate-Code"
               exit 1
             fi
-            git -C "$RUNNER_TEMP/cv" checkout -q "$SHA"
+            git -C "$RUNNER_TEMP/cv" checkout -q "$TOOL_SHA"
+          else
+            SHA=$(git ls-tree HEAD code | awk '$2 == "commit" {print $3}')
+            if [ -n "$SHA" ]; then
+              if ! git -C "$RUNNER_TEMP/cv" cat-file -e "$SHA^{commit}" 2>/dev/null; then
+                echo "::error::the code submodule points at $SHA, which is not in Ursinus-Boilerplate-Code"
+                exit 1
+              fi
+              git -C "$RUNNER_TEMP/cv" checkout -q "$SHA"
+            fi
           fi
           echo "code-viz at $(git -C "$RUNNER_TEMP/cv" log --oneline -1)"
 
@@ -148,7 +177,14 @@ jobs:
 
       - name: Build the examples
         if: steps.any.outputs.go == '1'
-        run: python3 "$RUNNER_TEMP/cv/course/viz/code-viz" build --check
+        env:
+          CVIZ_JOBS: ${{ inputs.jobs }}
+        run: |
+          if [ -z "$CVIZ_JOBS" ] || [ "$CVIZ_JOBS" = "1" ]; then
+            python3 "$RUNNER_TEMP/cv/course/viz/code-viz" build --check
+          else
+            python3 "$RUNNER_TEMP/cv/course/viz/code-viz" build --check --jobs "$CVIZ_JOBS"
+          fi
 
       - name: Only viz/ may change
         if: steps.any.outputs.go == '1'
@@ -162,7 +198,7 @@ jobs:
 
       - name: Publish viz/ to the build branch
         id: branch
-        if: steps.mode.outputs.mode == 'branch'
+        if: steps.mode.outputs.mode == 'branch' && inputs.publish != '0'
         shell: bash   # the retry waits use $RANDOM
         env:
           GIT_AUTHOR_NAME: github-actions[bot]
@@ -207,7 +243,7 @@ jobs:
 
       - name: Commit viz/
         id: commit
-        if: steps.mode.outputs.mode == 'commit'
+        if: steps.mode.outputs.mode == 'commit' && inputs.publish != '0'
         shell: bash   # the retry waits use $RANDOM
         run: |
           git add -A viz
@@ -235,7 +271,7 @@ jobs:
           exit 1
 
       - name: Publish the site
-        if: steps.commit.outputs.pushed == '1' || steps.branch.outputs.pushed == '1'
+        if: (steps.commit.outputs.pushed == '1' || steps.branch.outputs.pushed == '1') && inputs.publish != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

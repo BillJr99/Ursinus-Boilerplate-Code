@@ -40,6 +40,7 @@ LIMITS AND KNOWN PROBLEMS
 setup= (job["setup"], a file of the setup blocks' code): passed to pytrace and agentrec as --setup,
 run before plain Python by SETUP_WRAP, and copied into the trace as {"setup": {"ids", "source"}}.
 """
+import concurrent.futures
 import json
 import os
 import shlex
@@ -241,6 +242,20 @@ def _one(job):
     return plain(job)
 
 
+def finish(job):
+    try:
+        res = one(job)
+    except subprocess.TimeoutExpired:
+        res = {"error": "timeout", "steps": [], "stdout": ""}
+    except Exception as e:
+        res = {"error": f"{type(e).__name__}: {str(e)[:600]}", "steps": [], "stdout": ""}
+    res.setdefault("version", 1)
+    res["id"] = job["id"]
+    with open(os.path.join(OUT, job["id"] + ".json"), "w") as fh:
+        json.dump(res, fh)
+    print(job["id"], "error" if res.get("error") else "ok", flush=True)
+
+
 def main():
     # Python examples draw headlessly: matplotlib through cviz_mplbackend, and `import turtle` /
     # `import ezgraphics` load the stand-ins in tracers/pystubs (section 7, Figures).
@@ -248,18 +263,17 @@ def main():
     os.environ["PYTHONPATH"] = os.pathsep.join([T, os.path.join(T, "pystubs")] + [x for x in [os.environ.get("PYTHONPATH")] if x])
     jobs = json.load(open("/work/jobs.json"))
     os.makedirs(OUT, exist_ok=True)
-    for job in jobs:
-        try:
-            res = one(job)
-        except subprocess.TimeoutExpired:
-            res = {"error": "timeout", "steps": [], "stdout": ""}
-        except Exception as e:
-            res = {"error": f"{type(e).__name__}: {str(e)[:600]}", "steps": [], "stdout": ""}
-        res.setdefault("version", 1)
-        res["id"] = job["id"]
-        with open(os.path.join(OUT, job["id"] + ".json"), "w") as fh:
-            json.dump(res, fh)
-        print(job["id"], "error" if res.get("error") else "ok", flush=True)
+    # Examples run in child processes. Threads only wait. Unset or 1 stays one at a time.
+    try:
+        workers = int(os.environ.get("CODE_VIZ_JOBS") or "1")
+    except ValueError:
+        workers = 1
+    if workers <= 1:
+        for job in jobs:
+            finish(job)
+        return
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+        list(pool.map(finish, jobs))
 
 
 if __name__ == "__main__":

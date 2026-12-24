@@ -343,6 +343,7 @@ Runs every labeled example and manifest entry and writes the viewer site to `viz
 | option | meaning |
 |---|---|
 | `--page P`, `--lang L` | only that page or language |
+| `--jobs N` | run N examples at once in each runner container (1 to 8, default 1). 1 keeps one CPU and 1g |
 | `--check` | exit 1 when an example stopped running (error where it used to run) |
 | `--strict` | with `--check`, also exit 1 when an output changed |
 | `--update-expected` | accept today's outputs as the expected ones |
@@ -801,6 +802,10 @@ workflow token starts no other workflow; it only does so when the repo has `code
    usual). Recorded agent examples are not re-run; their committed recordings are kept. When an
    example stopped running it fails and commits nothing; a changed output is listed in the log
    (expected outputs are only rewritten by `build --update-expected`, run by hand).
+   A caller may pass `jobs` (1 to 8, default 1) so each runner container runs that many examples
+   at once. `1` is the old cap: one CPU and 1g of memory. `tool_sha` selects the Boilerplate
+   commit for this command; empty keeps the course `code` submodule. `publish` defaults to on;
+   `0` still runs the build and the outside-`viz/` check and does not push.
 4. Refuses to commit, and fails, when anything outside `viz/` changed, so pages, syllabi, decks,
    `files/` and the other submodules are never touched by CI.
 5. Publishes `viz/`, then starts "Deploy GitHub Pages" (`build-pages.yml`) by hand, since a push
@@ -1675,6 +1680,16 @@ def _suggest_base(b):
 
 
 # ---- containers ----------------------------------------------------------------------------------
+def batch_limits(n):
+    """Caps for one runner container. 1 is the old cap: one CPU, 1g, 256 pids, no extra env."""
+    n = int(n)
+    if n < 1 or n > 8:
+        raise ValueError("jobs must be from 1 to 8")
+    if n == 1:
+        return ("1", "1g", "256", [])
+    return (str(n), f"{n}g", str(256 * n), ["-e", f"CODE_VIZ_JOBS={n}"])
+
+
 class Docker:
     def __init__(self, host=None, sudo=None, keep=False, ollama_network=None):
         self.host = host or os.environ.get("CODE_VIZ_HOST") or None
@@ -1765,7 +1780,7 @@ class Docker:
               "start Ollama with --network-alias ollama (see code-viz --help), or set OLLAMA_HOST", flush=True)
         return False
 
-    def run_batch(self, runner, jobs, src_dir):
+    def run_batch(self, runner, jobs, src_dir, jobs_n=1):
         """Run a batch of jobs in one container; returns {id: trace}."""
         work = tempfile.mkdtemp(prefix=f"code-viz-{runner}-")
         shutil.copytree(src_dir, os.path.join(work, "src"), dirs_exist_ok=True)
@@ -1779,9 +1794,10 @@ class Docker:
         net = ["--network", self.ollama_network] if runner == "agents" and self.ollama_network else ["--network", "none"]
         env = ["-e", f"OLLAMA_HOST={os.environ.get('OLLAMA_HOST', 'http://ollama:11434')}"] if runner == "agents" else []
         total = 60 + sum(j.get("timeout", 15) for j in jobs)
+        cpus, memory, pids, job_env = batch_limits(jobs_n)
         for attempt in range(3):
-            r = self.sh(["run", "--rm", "--name", f"{name}-{attempt}" if attempt else name, *net, *env, "--cpus", "1",
-                         "--memory", "1g", "--pids-limit", "256",
+            r = self.sh(["run", "--rm", "--name", f"{name}-{attempt}" if attempt else name, *net, *env, *job_env,
+                         "--cpus", cpus, "--memory", memory, "--pids-limit", pids,
                          "-v", f"{rtr}:/viz/tracers:ro", "-v", f"{rwork}:/work", tag,
                          "timeout", str(total), "python3", "/viz/tracers/driver.py"], timeout=total + 120, check=False)
             # Another code-viz run on this host may remove a shared runner image between our check
@@ -1974,7 +1990,7 @@ def default_manifest(root, course):
     return out + LX.manifest(root, course, slug)   # MIPS programs and VHDL designs (langs.py)
 
 
-def run_jobs(jobs, docker, src_dir):
+def run_jobs(jobs, docker, src_dir, jobs_n=1):
     by = {}
     for j in jobs:
         by.setdefault(runner_for(j), []).append(j)
@@ -1982,7 +1998,7 @@ def run_jobs(jobs, docker, src_dir):
     for runner, js in sorted(by.items()):
         print(f"  {runner}: {len(js)} example(s)", flush=True)
         for i in range(0, len(js), 60):
-            traces.update(docker.run_batch(runner, js[i:i + 60], src_dir))
+            traces.update(docker.run_batch(runner, js[i:i + 60], src_dir, jobs_n=jobs_n))
     return traces
 
 
@@ -2722,7 +2738,7 @@ def cmd_build(a):
     docker = Docker(a.host, keep=a.keep_images, ollama_network=a.ollama_network)
     kept = []
     try:
-        traces = run_jobs(jobs, docker, src)
+        traces = run_jobs(jobs, docker, src, jobs_n=a.jobs)
         if not getattr(a, "no_settle", False):
             traces, kept = settle(root, jobs, traces, docker, src)   # stable traces (section 6)
     finally:
@@ -2980,6 +2996,8 @@ def main():
     r.add_argument("--ollama-network"); r.set_defaults(fn=cmd_run)
     b = sub.add_parser("build", help="run every example and write the viewer site to viz/")
     b.add_argument("--page"); b.add_argument("--lang"); b.add_argument("--check", action="store_true")
+    b.add_argument("--jobs", type=int, default=1, choices=range(1, 9),
+                   help="examples to run at once in each runner container (1 to 8, default 1)")
     b.add_argument("--strict", action="store_true", help="with --check, also fail when an output changed")
     b.add_argument("--update-expected", action="store_true"); b.add_argument("--record-agents", action="store_true")
     b.add_argument("--no-settle", action="store_true", help="write every new trace, even when it differs from the committed one only in run-to-run values")
