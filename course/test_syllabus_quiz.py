@@ -58,6 +58,15 @@ class QuizTests(unittest.TestCase):
         self.assertIn("1 point off", self.correct(qs[2]))
         self.assertTrue(self.correct(qs[3]).startswith("No."))
 
+    def test_on_time_points_can_belong_to_participation(self):
+        default = self.quiz()
+        changed = self.quiz(on_time_participation_points=5)
+        self.assertIn("Participation", changed[2]["prompt"])
+        self.assertIn("5% of the final grade", self.correct(changed[2]))
+        self.assertIn("1 point off", self.correct(changed[2]))
+        self.assertEqual(default[:2] + default[3:], changed[:2] + changed[3:])
+        self.assertEqual(default, self.quiz())
+
     def test_rerun_gives_the_same_quiz(self):
         self.assertEqual(self.quiz(deliverable_lock_days=10), self.quiz(deliverable_lock_days=10))
 

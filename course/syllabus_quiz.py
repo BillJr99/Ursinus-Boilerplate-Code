@@ -12,10 +12,9 @@ into Canvas. A run that writes neither file prints the questions to standard out
 The quiz always asks about four policies:
   1. the late penalty per day,
   2. when a deliverable closes (deliverable_lock_days after the due date, or the last class day),
-  3. the On-Time Submissions category (10% of the grade, 1 point off per late item),
+  3. the On-Time Submissions category (by default 10% of the grade, 1 point off per late item),
   4. work submitted in final exams week or after the final class meeting (never accepted).
-Numbers come from the front matter (late_penalty_per_period, deliverable_lock_days); the
-On-Time Submissions numbers are fixed by policy. Choice order is shuffled with a fixed seed so
+Set info.on_time_participation_points to count on-time work inside Participation. Choice order is shuffled with a fixed seed so
 a rerun on the same syllabus gives the same quiz.
 
 Needs PyYAML. Nothing contacts Canvas.
@@ -65,6 +64,8 @@ def build_questions(front_matter):
     """A list of {"prompt", "choices", "answer"} dicts; answer indexes choices."""
     percent, period = late_penalty(front_matter)
     lock = cdl.lock_days(front_matter)
+    participation = (front_matter.get("info") or {}).get("on_time_participation_points")
+    weight = ON_TIME_WEIGHT if participation is None else int(participation)
     questions = []
 
     wrong = [p for p in (percent // 2, percent * 2, percent + 5) if p > 0 and p != percent]
@@ -89,11 +90,12 @@ def build_questions(front_matter):
     })
 
     questions.append({
-        "prompt": "How does the On-Time Submissions category affect my grade?",
+        "prompt": ("How does the On-Time Submissions category affect my grade?"
+                   if participation is None else "How do On-Time Submissions count toward Participation?"),
         "choices": [
-            "It is worth %d%% of the final grade, and each late item takes %d point off it" % (ON_TIME_WEIGHT, ON_TIME_DEDUCTION),
-            "It is worth %d%% of the final grade, and each late item takes %d points off it" % (ON_TIME_WEIGHT, ON_TIME_DEDUCTION * 5),
-            "It is worth %d%% of the final grade, and it only counts missed deliverables" % (ON_TIME_WEIGHT * 2),
+            "It is worth %d%% of the final grade, and each late item takes %d point off it" % (weight, ON_TIME_DEDUCTION),
+            "It is worth %d%% of the final grade, and each late item takes %d points off it" % (weight, ON_TIME_DEDUCTION * 5),
+            "It is worth %d%% of the final grade, and it only counts missed deliverables" % (weight * 2),
             "It is extra credit and cannot lower my grade",
         ],
         "answer": 0,
