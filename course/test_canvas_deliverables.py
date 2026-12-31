@@ -117,6 +117,32 @@ class UpdateScheduleTests(unittest.TestCase):
     def plan(self, fm=SYLLABUS):
         return sched._extract_plan(fm, tempfile.gettempdir())
 
+    def test_proposal_uses_project_handout_only_for_cs374(self):
+        fm = {"info": dict(SYLLABUS["info"], course_number="CS374"), "schedule": [
+            {"week": 0, "date": 0, "title": "Intro", "deliverables": [
+                {"dtitle": "Team Language Project Handed Out"}]},
+            {"week": 0, "date": 1, "title": "Teams", "deliverables": [
+                {"dtitle": cdl.PROPOSAL + " Due"}]}]}
+        plan = self.plan(fm)
+        opening = sched.proposal_opening(plan)
+        self.assertEqual(opening, "2026-08-24T04:00:00Z")
+        due = sched.build_due_map(plan, "America/New_York")
+        client = FakeClient([{"id": 1, "name": cdl.PROPOSAL, "due_at": next(iter(due.values()))}])
+        sched.apply_due_dates(client, due, True, proposal_open=opening)
+        self.assertEqual(client.updates, [(1, {"unlock_at": opening})])
+        client.assignments[0]["unlock_at"] = "2026-08-23T14:00:00Z"
+        sched.apply_due_dates(client, due, True, proposal_open=opening)
+        self.assertEqual(len(client.updates), 1)
+        plan.course_number = "CS375"
+        self.assertIsNone(sched.proposal_opening(plan))
+
+    def test_proposal_specific_day_wins_and_ambiguous_days_are_skipped(self):
+        rows = [("Team Language Project", date(2026, 12, 1)),
+                (cdl.PROPOSAL, date(2026, 12, 2))]
+        self.assertEqual(cdl.proposal_unlock("CS374", rows), "2026-12-02T05:00:00Z")
+        self.assertIsNone(cdl.proposal_unlock("CS374", rows + [(cdl.PROPOSAL, date(2026, 12, 3))]))
+        self.assertIsNone(cdl.proposal_unlock("CS374", [("Team Language Project: First Draft", date.today())]))
+
     def test_lock_map_follows_the_rule(self):
         locks = sched.build_lock_map(self.plan(), "America/New_York")
         # Wed Aug 26 + 10 days = Sep 5, 11:59 PM EDT; Dec 9 + 10 passes Dec 11, so Dec 11, 11:59 PM EST

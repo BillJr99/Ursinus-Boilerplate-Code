@@ -1462,6 +1462,11 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
             if entry['kind'] == 'resource':
                 add_module_item(created[planned['position']], dict(entry['payload']))
 
+    proposal_open = cdl.proposal_unlock(coursenum, [
+        (d['dtitle'].strip().removesuffix(' Handed Out'), session['date'])
+        for session in plan['sessions'] for d in session['item'].get('deliverables') or []
+        if (d.get('dtitle') or '').strip().endswith(' Handed Out')
+    ])
     printlog("Writing Assignments...")
     scheduleitems = 0
     for session in plan['sessions']:
@@ -1542,6 +1547,8 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
 
                 inputdict = {}
                 inputdict['name'] = description
+                if description == cdl.PROPOSAL and proposal_open:
+                    inputdict['unlock_at'] = proposal_open
                 inputdict['submission_types'] = submission_types
                 if not (allowed_extensions is None): # omit the key to accept any file type
                     inputdict['allowed_extensions'] = allowed_extensions

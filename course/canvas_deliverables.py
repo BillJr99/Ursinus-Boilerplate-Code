@@ -27,9 +27,27 @@ deliverable's `_pages` file: `discussionpath:` names it, else `_pages/<dlink>.md
 import html
 import os
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 LOCK_DAYS_KEY = "deliverable_lock_days"
+
+
+PROPOSAL = "Team Language Project: Proposal and Team Charter"
+
+
+def proposal_unlock(course_number, handouts):
+    """CS374 opens its proposal at local midnight on the project handout day."""
+    if course_number != "CS374":
+        return None
+    for title in (PROPOSAL, "Team Language Project"):
+        days = {day for name, day in handouts if name == title}
+        if days:
+            if len(days) != 1 or None in days:
+                return None
+            start = datetime.combine(days.pop(), datetime.min.time(), ZoneInfo("America/New_York"))
+            return start.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return None
 
 
 def lock_days(front_matter):

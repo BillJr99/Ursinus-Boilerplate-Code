@@ -2693,7 +2693,7 @@ def syllabus_expectations(markdown_path):
     root = os.path.dirname(folder) if os.path.basename(folder) == "_pages" else os.getcwd()
 
     expected = {}
-    handouts = {}
+    handouts = []
     for item in doc.get("schedule", []) or []:
         try:
             week, ordinal = int(item.get("week")), int(item.get("date"))
@@ -2712,7 +2712,7 @@ def syllabus_expectations(markdown_path):
             # case-sensitive trailing " Due" comes off the name. "Lab 1 due" is therefore an
             # assignment named "Lab 1 due" in the shell, and has to be expected as one.
             if " handed out" in dtitle.lower():
-                handouts[strip_marker(dtitle)] = day
+                handouts.append((strip_marker(dtitle), day))
                 continue
             name = rchop(dtitle, " Due")
 
@@ -2736,7 +2736,9 @@ def syllabus_expectations(markdown_path):
                 "module": standing_module_name(deliverable),
             }
 
-    for name, day in handouts.items():
+    if pages.PROPOSAL in expected:
+        expected[pages.PROPOSAL]["unlock"] = pages.proposal_unlock(info.get("course_number"), handouts)
+    for name, day in handouts:
         if name in expected:
             expected[name]["handout"] = day
 
@@ -3479,6 +3481,8 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
                 out.append("    group_set: %s" % yaml_quote(category_name))
             if want["day"]:
                 out.append("    due: %s" % want["day"].strftime("%Y-%m-%d"))
+            if want.get("unlock"):
+                out.append("    unlock: %s" % yaml_quote(want["unlock"]))
             if want.get("handout"):
                 out.append("    handout: %s" % want["handout"].strftime("%Y-%m-%d"))
             if want["url"]:
@@ -3523,6 +3527,12 @@ def generate(canvas, markdown_path, modules=True, homepage=None):
             out.append("    id: %s" % assignment.id)
             out.append("    group: true")
             out.append("    group_set: %s" % yaml_quote(category_name))
+            out.append("")
+
+        if want.get("unlock") and not getattr(assignment, "unlock_at", None):
+            out.append("  - op: assignment.update")
+            out.append("    name: %s" % yaml_quote(name))
+            out.append("    unlock: %s" % yaml_quote(want["unlock"]))
             out.append("")
 
         have_due = getattr(assignment, "due_at", None)

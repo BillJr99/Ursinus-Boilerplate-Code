@@ -55,6 +55,14 @@ Quizzes follow the same rule. Every Canvas script reads the variable through `co
   assignment or discussion gets its lock date, and a moved due date moves its lock date. The cap is
   `--last-class-date`, or else the latest lock date already in the shell. A `lock:` on an operation always wins.
 
+## CS374 proposal opening date
+
+The Team Language Project proposal and team charter open at midnight Eastern on the
+project handout date. A separate proposal handout takes precedence. If the chosen
+title has conflicting dates, the tools leave the opening date unset. The inline
+and in-place updates preserve an existing opening time. The first draft and demo
+keep their own schedules.
+
 ## Graded discussion boards
 
 A deliverable with `discussionboard: true` becomes a graded Canvas discussion instead of an assignment
