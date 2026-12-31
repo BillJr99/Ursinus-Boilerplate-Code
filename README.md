@@ -159,6 +159,12 @@ python3 code/course/a11y_check.py --site _site
 Tests: `course/test_site_checks.py`, made-up pages only. The checks find only what a script can; a WAVE pass in a browser is
 still part of a course's instructional-design review.
 
+## Assignment points
+
+In the syllabus, `points: "2.5"` and `points: 2.5` give the same score. The importer and both rubric tools
+keep the fraction when they calculate each criterion. A 2.5-point draft and a 22.5-point final count for
+25 points together. Whole numbers still display as integers. Omitting `points` gives the assignment 100 points.
+
 ## First-draft rubrics
 
 A syllabus deliverable can score a first draft with its own rubric. Add a "First Draft Due" deliverable that names the same

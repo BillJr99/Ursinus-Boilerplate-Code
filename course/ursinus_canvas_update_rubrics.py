@@ -281,7 +281,7 @@ def process_markdown_assignments_only(fname, course):
             # Replace rubric if specified
             rubricpath = deliverable.get('rubricpath', None)
             if rubricpath and os.path.exists(rubricpath):
-                points = int(deliverable.get('points', 100))
+                points = rubric_levels.deliverable_points(deliverable)
                 ok = replace_assignment_rubric_delete_then_recreate(course, assignment, rubricpath, points, deliverable.get("rubricsection"))
                 if not ok:
                     printlog(f"WARNING: Could not replace rubric for '{assignment.name}' from {rubricpath}")

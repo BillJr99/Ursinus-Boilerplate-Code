@@ -11,6 +11,8 @@ A syllabus deliverable chooses the section with `rubricsection: first_draft` (th
 the final rubric), so a first draft is its own Canvas assignment with its own rubric.
 """
 
+import math
+
 FINAL_LEVELS = [
     ("Pre-Emerging", "preemerging", 0.25),
     ("Beginning", "beginning", 0.50),
@@ -23,6 +25,14 @@ FIRST_DRAFT_LEVELS = [
     ("3", "three", 1.0),
 ]
 FIRST_DRAFT = "first_draft"
+
+
+def deliverable_points(deliverable):
+    """Read quoted or numeric syllabus points, preserving whole-number output."""
+    points = float(deliverable.get("points", 100))
+    if not math.isfinite(points):
+        raise ValueError("Deliverable points must be finite")
+    return int(points) if points.is_integer() else points
 
 
 def rubric_rows(info, section=None):

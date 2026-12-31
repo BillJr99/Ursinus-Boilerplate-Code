@@ -1505,11 +1505,8 @@ def process_markdown(fname, canvas, course, courseid, homepage, group_set=None):
             dtitle = deliverable['dtitle']
             dlink = step['link']
 
-            if 'points' in deliverable:
-                points = int(deliverable['points'])
-            else:
-                points = 100                    
-            
+            points = rubric_levels.deliverable_points(deliverable)
+
             description = dtitle.strip() 
 
             # A graded discussion board in place of an assignment submission

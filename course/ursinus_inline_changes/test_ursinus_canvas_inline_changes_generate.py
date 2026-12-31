@@ -473,6 +473,12 @@ class GenerateModulesTests(unittest.TestCase):
         with open(self.syllabus, "w", encoding="utf-8") as fh:
             fh.write(self.group_syllabus())
 
+    def test_deploy_fractional_points(self):
+        self.deploy(SYLLABUS.replace("points: 50", 'points: "2.5"')
+                    .replace("points: 10", "points: 22.5"))
+        self.assertEqual({a.name: a.points_possible for a in self.course.assignments},
+                         {ESSAY: 2.5, LAB: 22.5})
+
     def test_deploy_group_assignment_uses_category_and_false_does_not_read_categories(self):
         self.deploy(self.group_syllabus("false"))
         self.assertEqual(self.course.category_reads, 0)
@@ -1111,7 +1117,10 @@ class LockAndDiscussionTests(unittest.TestCase):
     def test_new_assignment_closes_lock_days_after_it_is_due(self):
         self.deploy(LOCK_SYLLABUS)
         canvas = self.canvas(lock_days=10)
-        self.run_op(canvas, op="assignment.create", name="Extra Lab", due="2026-10-01")
+        lines, _ = self.run_op(canvas, op="assignment.create", name="Extra Lab",
+                               points=22.5, due="2026-10-01")
+        self.assertIn("22.5 points,", "\n".join(lines))
+        self.assertEqual(self.assignment("Extra Lab").points_possible, 22.5)
         # Oct 1 + 10 days = Oct 11, 11:59 PM EDT
         self.assertEqual(self.assignment("Extra Lab").lock_at, "2026-10-12T03:59:59Z")
 
@@ -1153,12 +1162,13 @@ class LockAndDiscussionTests(unittest.TestCase):
         canvas = self.canvas(lock_days=10)
         lines, _ = self.run_op(canvas, op="discussion.create", name="Informal Writing 2",
                                page=os.path.join("_pages", "assignments", "informal1.md"),
-                               points=15, due="2026-09-02")
+                               points=2.5, due="2026-09-02")
+        self.assertIn("2.5 points,", "\n".join(lines))
         topic = next(t for t in self.course.topics if t.id != self.course.topics[0].id)
         self.assertEqual(topic.title, "Informal Writing 2")   # an explicit name is kept
         self.assertIn("Reply to two classmates", topic.message)
         self.assertEqual((topic.assignment.points_possible, topic.assignment.lock_at),
-                         (15, "2026-09-13T03:59:59Z"))
+                         (2.5, "2026-09-13T03:59:59Z"))
         self.assertTrue(any("creates graded discussion" in l or "create graded discussion" in l
                             for l in lines))
 

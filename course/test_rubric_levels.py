@@ -107,3 +107,37 @@ schedule:
 """ % (page, page))
     found = csr.load_deliverables(str(syll))
     assert [d["section"] for d in found] == [None, "first_draft"]
+
+
+@pytest.mark.parametrize("value, expected", [('"2.5"', 2.5), ('22.5', 22.5), ('"10"', 10), ('10.0', 10)])
+def test_fractional_points(tmp_path, page, monkeypatch, capsys, value, expected):
+    syllabus = tmp_path / "syllabus.md"
+    syllabus.write_text(f"""---
+schedule:
+- deliverables:
+  - dtitle: Essay Due
+    rubricpath: {page}
+    points: {value}
+---
+""")
+    [row] = csr.load_deliverables(str(syllabus))
+    assert row["points"] == expected
+    rubric = csr.read_rubric(page)
+    csr.describe(row, rubric, None, None)
+    assert f"({expected} points)" in capsys.readouterr().out
+    payload = csr.build_rubric_payload(rubric, 7, "Essay", row["points"])
+    assert sum(c["points"] for c in payload["rubric"]["criteria"].values()) == pytest.approx(expected)
+
+    seen = []
+    monkeypatch.setattr(uur, "ensure_assignment", lambda **kwargs: object())
+    monkeypatch.setattr(uur, "replace_assignment_rubric_delete_then_recreate",
+                        lambda course, assignment, path, points, section: seen.append(points) or True)
+    uur.process_markdown_assignments_only(str(syllabus), object())
+    assert seen == [expected]
+
+
+def test_points_default_and_invalid_values():
+    assert rl.deliverable_points({}) == 100
+    for value in ("nan", "inf", "invalid"):
+        with pytest.raises(ValueError):
+            rl.deliverable_points({"points": value})
