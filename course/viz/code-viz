@@ -2649,6 +2649,28 @@ def cmd_record(a):
     return 1 if bad else 0
 
 
+def source_link(root, site, page):
+    """Use the published course path or open a raw activity in LiaScript."""
+    if not page.startswith("_pages/"):
+        return ""
+    fallback = site + "/" + os.path.splitext(page[len("_pages/"):])[0]
+    parent = re.fullmatch(r"https://(?:billjr99\.github\.io|www\.billmongan\.com)/(Ursinus-(?:CS\d+|CIE\d+|WebMobile))", site)
+    if not parent:
+        return fallback
+    with open(os.path.join(root, page), encoding="utf-8", errors="replace") as source:
+        if source.readline().strip() == "---":
+            for line in source:
+                if line.strip() == "---":
+                    break
+                match = re.match(r"""^permalink:\s*["']?([^\s"'#]+)""", line)
+                if match:
+                    return site + "/" + match[1].lstrip("/")
+    if os.path.basename(page).startswith("liascript-"):
+        return ("https://www.billmongan.com/LiaScript/?https://raw.githubusercontent.com/"
+                f"BillJr99/{parent[1]}/gh-pages/{page}")
+    return fallback
+
+
 def write_site(root, info, traces, jobs, a):
     site = os.path.join(root, "viz")
     os.makedirs(os.path.join(site, "traces"), exist_ok=True)
@@ -2677,7 +2699,7 @@ def write_site(root, info, traces, jobs, a):
                 changed.append(j["id"])
         else:
             open(exp, "w").write(out)
-        page_url = f"{info['url']}/{os.path.splitext(j['page'].replace('_pages/', ''))[0]}" if j["page"].startswith("_pages") else ""
+        page_url = source_link(root, info["url"], j["page"])
         index[j["id"]] = {"id": j["id"], "viz": j["viz"], "lang": j["lang"], "page": j["page"], "line": j["line"],
                           "page_url": page_url, "error": t.get("error"), "steps": len(t.get("steps") or [])}
     examples = list(index.values())
