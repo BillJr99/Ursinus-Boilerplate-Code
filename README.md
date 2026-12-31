@@ -9,9 +9,9 @@ git submodule update --remote --merge
 (automate with a workflow; use https link in .gitmodules file)
 ## Continuous integration
 
-`.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
+`.github/workflows/tests.yml` runs on every branch push and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py test_syllabus_quiz.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
 ## Syllabus quiz

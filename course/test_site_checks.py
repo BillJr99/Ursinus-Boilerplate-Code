@@ -115,5 +115,6 @@ def test_first_draft_needs_a_final_row(tmp_path):
     fd = GOOD_PAGE.replace("  purpose: p\n", "  purpose: p\n  rubric:\n    - description: Argument\n  first_draft:\n    rubric: []\n")
     write(tmp_path, "Assignments/a.md", fd)
     assert ("first-draft", True) in rules(tmp_path)
-    write(tmp_path, "Assignments/a.md", fd.replace("Argument", "Use of first draft feedback"))
-    assert ("first-draft", True) not in rules(tmp_path)
+    for description in ("Use of first draft feedback", "Use of first-draft feedback"):
+        write(tmp_path, "Assignments/a.md", fd.replace("Argument", description))
+        assert ("first-draft", True) not in rules(tmp_path)

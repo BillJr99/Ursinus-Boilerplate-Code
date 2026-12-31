@@ -93,7 +93,7 @@ def check_file(path, root):
 
     if is_asmt and isinstance(data.get("info"), dict) and isinstance(data["info"].get("first_draft"), dict):
         rows = data["info"].get("rubric") or []
-        if not any("first draft" in str(r.get("description", "")).lower() for r in rows if isinstance(r, dict)):
+        if not any("first draft" in str(r.get("description", "")).lower().replace("-", " ") for r in rows if isinstance(r, dict)):
             add(1, "first-draft", "final rubric has no row about how the first draft was used", warn=True)
 
     in_code, headings, lines = False, [], body.splitlines()
