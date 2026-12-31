@@ -1906,7 +1906,7 @@ def plan_discussion_operation(canvas, change):
             title, message, points, block.get("due_at"), block.get("lock_at"),
             block.get("unlock_at"), as_bool(change.get("published", True)))
         lines.append("create graded discussion %r" % title)
-        lines.append("  %d points, %spublished" % (points, "" if payload["published"] else "un"))
+        lines.append("  %g points, %spublished" % (points, "" if payload["published"] else "un"))
         for item in summary:
             if not item.startswith(("title ", "points_possible ", "published ")):
                 lines.append("  %s" % item)
@@ -2048,7 +2048,7 @@ def plan_operation(canvas, change):
         payload.setdefault("submission_types", ["online_upload"])
         lines.append("create assignment %r" % name)
         group_plan = plan_assignment_group_set(canvas, change, lines)
-        lines.append("  %d points, %spublished, submission %s"
+        lines.append("  %g points, %spublished, submission %s"
                      % (payload["points_possible"],
                         "" if payload["published"] else "un",
                         ",".join(payload["submission_types"])))

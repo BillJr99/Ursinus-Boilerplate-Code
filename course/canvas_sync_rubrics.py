@@ -143,7 +143,7 @@ def load_deliverables(markdown_path):
                 "name": name,
                 "dlink": deliverable.get("dlink"),
                 "rubricpath": rubricpath,
-                "points": int(deliverable.get("points", 100)),
+                "points": rubric_levels.deliverable_points(deliverable),
                 "section": deliverable.get("rubricsection"),
             })
     return found
@@ -418,7 +418,7 @@ class Canvas(object):
 def describe(deliverable, rubric, meta, exposure):
     """One assignment's before-and-after, printed before anything is written."""
     print("  %s" % deliverable["name"])
-    print("    source        %s (%d points)" % (deliverable["rubricpath"], deliverable["points"]))
+    print("    source        %s (%s points)" % (deliverable["rubricpath"], deliverable["points"]))
 
     if meta is None:
         print("    current       (assignment not matched in Canvas)")
