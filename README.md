@@ -9,9 +9,9 @@ git submodule update --remote --merge
 (automate with a workflow; use https link in .gitmodules file)
 ## Continuous integration
 
-`.github/workflows/tests.yml` runs on every push to main and every pull request (Python 3.12, read-only
+`.github/workflows/tests.yml` runs on every branch push and every pull request (Python 3.12, read-only
 token, no secrets): the unit tests under `course/` (`cd course && python -m pytest -q test_syllabus2ical.py
-test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
+test_ursinus_group_assignments.py test_ursinus_team_formation.py test_site_checks.py test_rubric_levels.py test_canvas_deliverables.py test_syllabus_quiz.py ursinus_inline_changes viz/tests`) and a scan that fails when a private key
 or common token pattern is committed.
 
 ## Syllabus quiz
@@ -22,7 +22,9 @@ or common token pattern is committed.
 python course/syllabus_quiz.py _pages/syllabus.md --questions quiz-questions.md --qti syllabus-quiz.zip
 ```
 
-Every quiz asks four questions: the late penalty per day (`late_penalty_per_period`), when a deliverable closes (`deliverable_lock_days` after the due date, or the last class day), the On-Time Submissions category (10% of the final grade, 1 point off per late item), and that nothing is accepted during final exams week or after the final class meeting.
+Every quiz asks four questions: the late penalty per day (`late_penalty_per_period`), when a deliverable closes (`deliverable_lock_days` after the due date, or the last class day), the On-Time Submissions category (by default 10% of the final grade, 1 point off per late item), and that nothing is accepted during final exams week or after the final class meeting.
+
+Set `info.on_time_participation_points` in the syllabus to count on-time work within Participation. For example, a value of 5 allocates five of the 100 course points. Leave it unset for the separate 10% category.
 
 `--questions` writes the questions with no answers. `--qti` writes a Canvas quiz (QTI 1.2 zip) that carries the answer key. Generate the zip at deploy time and import it into Canvas. Never commit it: `.gitignore` lists `syllabus-quiz*.zip`, and the public repositories hold only the generator and its tests (`course/test_syllabus_quiz.py`, made-up data).
 
