@@ -208,6 +208,7 @@ class FakeCourse:
 
     def create_assignment(self, inputdict):
         assignment = FakeAssignment(id=next(_ids), name=inputdict["name"],
+                                    unlock_at=inputdict.get("unlock_at"),
                                     due_at=inputdict.get("due_at"),
                                     lock_at=inputdict.get("lock_at"),
                                     points_possible=inputdict.get("points_possible"),
@@ -289,6 +290,23 @@ class GenerateModulesTests(unittest.TestCase):
         return [line for line in text.splitlines() if line.startswith("#   - op:")]
 
     # -- the deploy and the plan agree ---------------------------------------
+
+    def test_cs374_proposal_opens_on_project_handout(self):
+        name = "Team Language Project: Proposal and Team Charter"
+        text = SYLLABUS.replace(ESSAY + " Handed Out", "Team Language Project Handed Out")
+        text = text.replace(ESSAY + " Due", name + " Due")
+        self.deploy(text)
+        self.assertTrue(all(a.unlock_at is None for a in self.course.assignments))
+        self.deploy(text.replace("CS 100", "CS374"))
+        proposal = next(a for a in self.course.assignments if a.name == name)
+        self.assertEqual(proposal.unlock_at, "2026-08-24T04:00:00Z")
+        self.assertEqual(self.generate()[1], [])
+        proposal.unlock_at = None
+        self.assertEqual(self.generate()[1], [{"op": "assignment.update", "name": name,
+                                             "unlock": "2026-08-24T04:00:00Z"}])
+        self.course.assignments.remove(proposal)
+        create = next(op for op in self.generate()[1] if op["op"] == "assignment.create")
+        self.assertEqual(create["unlock"], "2026-08-24T04:00:00Z")
 
     def test_deploy_writes_exactly_the_plan(self):
         with contextlib.redirect_stdout(io.StringIO()):

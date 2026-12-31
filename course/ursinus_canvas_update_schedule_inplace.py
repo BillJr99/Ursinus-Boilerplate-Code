@@ -204,6 +204,7 @@ class SyllabusPlan:
     deliverables_handed_out: List["Deliverable"]
     lock_days: Optional[int] = None          # deliverable_lock_days; None closes on the last class day
     last_class_day: Optional[date] = None    # info.course_end_date
+    course_number: str = ""
 
 def _sorted_meeting_dates(plan: "SyllabusPlan") -> List[date]:
     return sorted({m.date for m in plan.meetings})
@@ -377,6 +378,7 @@ def _extract_plan(fm: Dict[str, Any], pages_root: str = ".") -> SyllabusPlan:
     deliverables_handed_out.sort(key=lambda d: (d.week, d.ordinal_in_week, _norm(d.title)))
 
     return SyllabusPlan(
+        course_number=info.get("course_number", ""),
         meetings=meetings,
         deliverables_due=deliverables_due,
         deliverables_handed_out=deliverables_handed_out,
@@ -621,6 +623,14 @@ def build_lock_map(plan: SyllabusPlan, tz_name: str) -> Dict[str, str]:
         lock_day = cdl.lock_date(base_date, plan.last_class_day, plan.lock_days)
         lock_map[_norm(_strip_markers(d.title))] = _deadline_instant(lock_day + timedelta(days=1), tz_name)
     return lock_map
+
+def proposal_opening(plan):
+    return cdl.proposal_unlock(plan.course_number, [
+        (d.title.removesuffix(" Handed Out"), due_date_for(d, plan))
+        for d in plan.deliverables_handed_out
+        if d.title in (cdl.PROPOSAL + " Handed Out", "Team Language Project Handed Out")
+    ])
+
 
 def build_due_map(plan: SyllabusPlan, tz_name: str) -> Dict[str, str]:
     """
@@ -966,7 +976,7 @@ def rebuild_all_modules(client: CanvasClient, plan: SyllabusPlan, tz_name: str, 
     return actions
 
 def apply_due_dates(client: CanvasClient, due_map: Dict[str, str], apply: bool,
-                    lock_map: Optional[Dict[str, str]] = None) -> List[str]:
+                    lock_map: Optional[Dict[str, str]] = None, proposal_open=None) -> List[str]:
     """Set due_at, and lock_at when lock_map has one, on the matching assignments.
 
     A graded discussion's grade, due date and lock date live on the assignment Canvas keeps for
@@ -987,6 +997,10 @@ def apply_due_dates(client: CanvasClient, due_map: Dict[str, str], apply: bool,
         else:
             actions.append(f"[update] '{a.get('name')}' due_at: {current_due} -> {iso_due}")
             fields["due_at"] = iso_due
+        if (proposal_open and key == _norm(_strip_markers(cdl.PROPOSAL))
+                and a.get("name") == cdl.PROPOSAL and not a.get("unlock_at")):
+            fields["unlock_at"] = proposal_open
+            actions.append(f"[update] '{cdl.PROPOSAL}' unlock_at: {proposal_open}")
         iso_lock = lock_map.get(key)
         if iso_lock:
             current_lock = a.get("lock_at")
@@ -1046,7 +1060,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         actions: List[str] = []
 
         # 1) Update due dates
-        actions += apply_due_dates(client, due_map, args.apply, lock_map)
+        actions += apply_due_dates(client, due_map, args.apply, lock_map, proposal_opening(plan))
         # 2) Rebuild modules (now passes base_url) and populate
         actions += rebuild_all_modules(
             client,
