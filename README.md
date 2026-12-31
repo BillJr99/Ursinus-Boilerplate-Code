@@ -186,3 +186,9 @@ meeting windows and the same deadline style, as the team survey page tells stude
 always give the same teams. Leftover students join existing teams, so no team is more than one larger than `--size`.
 Survey files hold student answers: keep them out of public repositories. Tests use made-up students only
 (`course/test_ursinus_team_formation.py`).
+
+### Viewer links on parent course sites
+
+When you rebuild the viewer, code-viz uses the page's Jekyll permalink to link
+each example to its lesson. An activity deck without a permalink opens in
+LiaScript. Keep the permalink in the page's front matter when you rename a file.
