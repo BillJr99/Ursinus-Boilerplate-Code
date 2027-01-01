@@ -72,7 +72,9 @@ class Page(HTMLParser):
             self.in_label += 1
             if a.get("for"):
                 self.labels_for.add(a["for"])
-        if tag in FIELDS and a.get("type", "").lower() not in NO_LABEL_TYPES:
+        if tag in FIELDS and a.get("type", "").lower() not in NO_LABEL_TYPES \
+                and not (tag == "input" and "disabled" in a
+                         and "task-list-item-checkbox" in a.get("class", "")):
             labeled = bool(a.get("aria-label") or a.get("aria-labelledby") or a.get("title") or self.in_label)
             self.fields.append((a.get("id"), labeled, self.getpos()[0]))
         if tag == "table":

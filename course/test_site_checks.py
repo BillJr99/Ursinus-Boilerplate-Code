@@ -102,6 +102,25 @@ def test_a11y_link_with_image_alt_and_aria_label():
     assert a11y.check_html(ok) == []
 
 
+def test_a11y_task_list_checkbox_not_flagged():
+    html = ('<html lang="en"><head><title>T</title></head><body><h1>A</h1>'
+            '<ul><li><input type="checkbox" class="task-list-item-checkbox" disabled="disabled"> done</li></ul>'
+            '</body></html>')
+    assert a11y.check_html(html) == []
+
+
+def test_a11y_unlabeled_text_input_still_flagged():
+    bad = '<html lang="en"><head><title>T</title></head><body><h1>A</h1><input type="text"></body></html>'
+    found = {r for _, r, _ in a11y.check_html(bad)}
+    assert "label" in found
+
+
+def test_a11y_labeled_input_passes():
+    ok = ('<html lang="en"><head><title>T</title></head><body><h1>A</h1>'
+          '<label for="q">Q</label><input id="q" type="text"></body></html>')
+    assert a11y.check_html(ok) == []
+
+
 def test_a11y_main(tmp_path):
     (tmp_path / "index.html").write_text(GOOD_HTML)
     assert a11y.main(["--site", str(tmp_path)]) == 0
