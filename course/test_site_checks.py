@@ -161,6 +161,36 @@ def test_a11y_skip_glob(tmp_path, capsys):
     assert "0 skipped" in capsys.readouterr().out
 
 
+LAYOUT_PAGE = '<html lang="en"><title>T</title><h1>x</h1>{}</body></html>'
+
+
+def test_a11y_layout_table_without_header_cells_is_clean():
+    html = LAYOUT_PAGE.format('<table role="presentation"><tr><td>a</td></tr></table>')
+    assert a11y.check_html(html) == []
+    html = LAYOUT_PAGE.format('<table role="none"><tr><td>a</td></tr></table>')
+    assert a11y.check_html(html) == []
+
+
+def test_a11y_layout_table_with_header_cells_is_reported():
+    for cell in ('<tr><th>h</th></tr>', '<caption>c</caption><tr><td>a</td></tr>',
+                 '<tr><td scope="col">a</td></tr>'):
+        html = LAYOUT_PAGE.format(f'<table role="presentation">{cell}</table>')
+        assert "layout table has header cells" in [m for _, _, m in a11y.check_html(html)]
+
+
+def test_a11y_nested_tables_are_judged_alone():
+    outer_bad = ('<table id="o"><tr><td>'
+                 '<table role="presentation"><tr><th>h</th></tr></table>'
+                 '</td></tr></table>')
+    msgs = [m for _, _, m in a11y.check_html(LAYOUT_PAGE.format(outer_bad))]
+    assert "table has no header cells" in msgs
+    assert "layout table has header cells" in msgs
+    outer_good = ('<table id="o"><tr><th>h</th><td>'
+                  '<table role="presentation"><tr><td>a</td></tr></table>'
+                  '</td></tr></table>')
+    assert a11y.check_html(LAYOUT_PAGE.format(outer_good)) == []
+
+
 def test_first_draft_needs_a_final_row(tmp_path):
     fd = GOOD_PAGE.replace("  purpose: p\n", "  purpose: p\n  rubric:\n    - description: Argument\n  first_draft:\n    rubric: []\n")
     write(tmp_path, "Assignments/a.md", fd)
