@@ -121,6 +121,19 @@ def test_a11y_labeled_input_passes():
     assert a11y.check_html(ok) == []
 
 
+def test_a11y_checkbox_exception_requires_checkbox_type_and_class_token():
+    # a disabled text input whose class merely contains the substring is still flagged
+    bad = ('<html lang="en"><head><title>T</title></head><body><h1>A</h1>'
+           '<input type="text" class="not-task-list-item-checkbox" disabled></body></html>')
+    found = {r for _, r, _ in a11y.check_html(bad)}
+    assert "label" in found
+    # a disabled checkbox without the kramdown class is still flagged
+    bad2 = ('<html lang="en"><head><title>T</title></head><body><h1>A</h1>'
+            '<input type="checkbox" disabled></body></html>')
+    found2 = {r for _, r, _ in a11y.check_html(bad2)}
+    assert "label" in found2
+
+
 def test_a11y_main(tmp_path):
     (tmp_path / "index.html").write_text(GOOD_HTML)
     assert a11y.main(["--site", str(tmp_path)]) == 0
