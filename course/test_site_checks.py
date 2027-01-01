@@ -143,6 +143,24 @@ def test_a11y_main(tmp_path):
     assert a11y.main(["--site", str(tmp_path / "nope")]) == 2
 
 
+def test_a11y_skip_glob(tmp_path, capsys):
+    (tmp_path / "index.html").write_text(GOOD_HTML)
+    (tmp_path / "bad.html").write_text("<p>x</p>")
+    deck = tmp_path / "_pages" / "Activities"
+    deck.mkdir(parents=True)
+    (deck / "liascript-demo.html").write_text("<p>x</p>")
+    # no skip: both bad pages are checked and reported
+    assert a11y.main(["--site", str(tmp_path)]) == 1
+    # skip only the deck: bad.html still fails
+    assert a11y.main(["--site", str(tmp_path), "--skip", "*liascript*"]) == 1
+    # skip deck and bad page: clean, and the summary counts both skipped files
+    assert a11y.main(["--site", str(tmp_path), "--skip", "*liascript*", "--skip", "bad.html"]) == 0
+    assert "2 skipped" in capsys.readouterr().out
+    # a pattern that matches nothing reports 0 skipped
+    assert a11y.main(["--site", str(tmp_path), "--skip", "nothing-*"]) == 1
+    assert "0 skipped" in capsys.readouterr().out
+
+
 def test_first_draft_needs_a_final_row(tmp_path):
     fd = GOOD_PAGE.replace("  purpose: p\n", "  purpose: p\n  rubric:\n    - description: Argument\n  first_draft:\n    rubric: []\n")
     write(tmp_path, "Assignments/a.md", fd)

@@ -2,7 +2,10 @@
 """Static accessibility check of a built Jekyll site (the _site folder).
 
 Usage:
-    python3 code/course/a11y_check.py [--site _site] [--warn-only]
+    python3 code/course/a11y_check.py [--site _site] [--warn-only] [--skip GLOB]
+
+--skip GLOB skips files whose path below --site matches the glob (fnmatch);
+repeat --skip for several patterns. Skipped files are not checked or counted.
 
 It reads every .html file and reports the WCAG problems that can be found without a browser,
 using only the standard library. It does not replace a WAVE or axe pass in a browser; it
@@ -22,6 +25,7 @@ Pages whose names start with "_" and folders named files, assets, code or viz ar
 exits 0, which is how a parent runs the check until its pages pass.
 """
 import argparse
+import fnmatch
 import os
 import sys
 from html.parser import HTMLParser
@@ -143,18 +147,28 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--site", default="_site", help="built site folder (default _site)")
     parser.add_argument("--warn-only", action="store_true", help="report problems but exit 0")
+    parser.add_argument("--skip", action="append", default=[], metavar="GLOB",
+                        help="skip files whose path below --site matches GLOB (fnmatch); "
+                             "repeat for more patterns")
     args = parser.parse_args(argv)
     if not os.path.isdir(args.site):
         print(f"a11y_check: {args.site} is not a folder; build the site first", file=sys.stderr)
         return 2
-    count = pages = 0
+    count = pages = skipped = 0
     for path in html_files(args.site):
+        rel = os.path.relpath(path, args.site).replace(os.sep, "/")
+        if any(fnmatch.fnmatch(rel, pattern) for pattern in args.skip):
+            skipped += 1
+            continue
         pages += 1
         with open(path, encoding="utf-8", errors="replace") as stream:
             for line, rule, msg in check_html(stream.read()):
                 count += 1
-                print(f"{os.path.relpath(path, args.site)}:{line}: [{rule}] {msg}")
-    print(f"a11y_check: {pages} page(s), {count} problem(s)")
+                print(f"{rel}:{line}: [{rule}] {msg}")
+    summary = f"a11y_check: {pages} page(s), {count} problem(s)"
+    if args.skip:
+        summary += f", {skipped} skipped"
+    print(summary)
     return 1 if count and not args.warn_only else 0
 
 
