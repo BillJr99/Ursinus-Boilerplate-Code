@@ -17,7 +17,9 @@ catches the same automated failures early and in CI.
   link-text   a link or button has no text, label or image alt   (WCAG 2.4.4, 4.1.2)
   heading     no h1, more than one h1, or a skipped level        (WCAG 1.3.1, 2.4.6)
   label       a form field has no label, aria-label or title     (WCAG 1.3.1, 3.3.2)
-  th          a table has no <th> header cell                    (WCAG 1.3.1)
+  th          a table has no <th> header cell; a layout table
+              (role="presentation" or "none") must have no header
+              cells, caption or scope                             (WCAG 1.3.1)
   id          the same id is used twice on a page                (WCAG 4.1.1)
 
 Pages whose names start with "_" and folders named files, assets, code or viz are skipped
@@ -46,7 +48,7 @@ class Page(HTMLParser):
         self.ids = {}
         self.labels_for = set()
         self.fields = []
-        self.tables = []
+        self.tables = []  # open <table> records, innermost last
         self.stack = []  # open links/buttons: [tag, has_text]
         self.in_label = 0
 
@@ -83,13 +85,30 @@ class Page(HTMLParser):
             labeled = bool(a.get("aria-label") or a.get("aria-labelledby") or a.get("title") or self.in_label)
             self.fields.append((a.get("id"), labeled, self.getpos()[0]))
         if tag == "table":
-            self.tables.append([self.getpos()[0], False])
+            role = a.get("role", "").strip().lower()
+            self.tables.append({"line": self.getpos()[0], "th": False,
+                               "caption": False, "scope": False,
+                               "layout": role in ("presentation", "none")})
+        if tag == "caption" and self.tables:
+            self.tables[-1]["caption"] = True
         if tag == "th" and self.tables:
-            self.tables[-1][1] = True
+            self.tables[-1]["th"] = True
+        if "scope" in a and self.tables:
+            self.tables[-1]["scope"] = True
+
+    def close_table(self, rec):
+        header = rec["th"] or rec["caption"] or rec["scope"]
+        if rec["layout"]:
+            if header:
+                self.problems.append((rec["line"], "th", "layout table has header cells"))
+        elif not rec["th"]:
+            self.problems.append((rec["line"], "th", "table has no header cells"))
 
     def handle_endtag(self, tag):
         if tag == "title":
             self.in_title = False
+        if tag == "table" and self.tables:
+            self.close_table(self.tables.pop())
         if tag == "label" and self.in_label:
             self.in_label -= 1
         if tag in ("a", "button") and self.stack and self.stack[-1][0] == tag:
@@ -126,9 +145,8 @@ def check_html(text):
     for field_id, labeled, line in page.fields:
         if not labeled and field_id not in page.labels_for:
             out.append((line, "label", "form field has no label"))
-    for line, has_th in page.tables:
-        if not has_th:
-            out.append((line, "th", "table has no header cells"))
+    while page.tables:  # tables left open by malformed HTML
+        page.close_table(page.tables.pop())
     for value, count in page.ids.items():
         if count > 1:
             out.append((1, "id", f"id {value} is used {count} times"))
