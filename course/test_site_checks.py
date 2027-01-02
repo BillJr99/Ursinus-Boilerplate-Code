@@ -198,3 +198,23 @@ def test_first_draft_needs_a_final_row(tmp_path):
     for description in ("Use of first draft feedback", "Use of first-draft feedback"):
         write(tmp_path, "Assignments/a.md", fd.replace("Argument", description))
         assert ("first-draft", True) not in rules(tmp_path)
+
+
+def test_pages_good_page(tmp_path):
+    write(tmp_path, "Assignments/a.md", GOOD_PAGE)
+    write(tmp_path, "Activities/deck.md",
+          "<!--\nauthor: x\n-->\n# Title\n\nA [link](https://www.billmongan.com/Ursinus-XX101/Tutorials/X).\n")
+    assert a11y.check_pages(str(tmp_path)) == []
+
+
+def test_pages_each_fault(tmp_path):
+    write(tmp_path, "Assignments/a.md", GOOD_PAGE + "\n[( )] a\n[(X)] b\n")
+    write(tmp_path, "Activities/deck.md",
+          "<!--\nauthor: x\n-->\n# Title\n\nA [link]({{ site.baseurl }}/Tutorials/X).\n")
+    found = {r for _, _, r, _, _ in a11y.check_pages(str(tmp_path))}
+    assert {"liquid-in-deck", "raw-markup"} <= found
+
+
+def test_pages_ignores_markup_in_code_fences(tmp_path):
+    write(tmp_path, "Assignments/a.md", GOOD_PAGE + "\n```\n[( )] a\n@LIA.eval(x)\n```\n")
+    assert a11y.check_pages(str(tmp_path)) == []
