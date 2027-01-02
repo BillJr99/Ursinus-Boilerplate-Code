@@ -218,3 +218,21 @@ def test_pages_each_fault(tmp_path):
 def test_pages_ignores_markup_in_code_fences(tmp_path):
     write(tmp_path, "Assignments/a.md", GOOD_PAGE + "\n```\n[( )] a\n@LIA.eval(x)\n```\n")
     assert a11y.check_pages(str(tmp_path)) == []
+
+
+def test_pages_includes_part_name_fault(tmp_path, monkeypatch, capsys):
+    write(tmp_path, "Activities/a.md", GOOD_PAGE + "\nSee Part VI of [B](../Tutorials/X).\n")
+    write(tmp_path, "Tutorials/X.md",
+          "---\npermalink: /Tutorials/X\n---\n## Part II: The Second Part\n")
+    monkeypatch.chdir(tmp_path)
+    assert a11y.main(["--pages"]) == 1
+    assert "[part-name]" in capsys.readouterr().out
+
+
+def test_pages_part_name_clean(tmp_path, monkeypatch, capsys):
+    write(tmp_path, "Activities/a.md", GOOD_PAGE + "\nSee Part II of [B](../Tutorials/X).\n")
+    write(tmp_path, "Tutorials/X.md",
+          "---\npermalink: /Tutorials/X\n---\n## Part II: The Second Part\n")
+    monkeypatch.chdir(tmp_path)
+    assert a11y.main(["--pages"]) == 0
+    assert "0 source problem" in capsys.readouterr().out

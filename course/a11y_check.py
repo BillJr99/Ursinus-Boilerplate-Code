@@ -15,6 +15,8 @@ built page cannot show:
                   raw to the viewer, so {{ site. ... }} and {% ... %} never fill in
   raw-markup      LiaScript quiz markup on a page Jekyll renders and no viewer opens,
                   which prints as text and shows the answer
+  part-name      a link names Part N, Build Step N or Model N of another page by a
+                  heading that page does not have (part_names_check)
 
 It reads every .html file and reports the WCAG problems that can be found without a browser,
 using only the standard library. It does not replace a WAVE or axe pass in a browser; it
@@ -41,6 +43,8 @@ import os
 import re
 import sys
 from html.parser import HTMLParser
+
+import part_names_check as part_names
 
 SKIP = {"files", "assets", "code", "viz", "node_modules"}
 PAGES = "_pages"
@@ -220,6 +224,10 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.pages:
         findings = check_pages(".")
+        for rel, number, message in part_names.check("."):
+            findings.append((rel, number, "part-name", message,
+                             "The linked page has no such heading."))
+        findings.sort()
         for rel, number, rule, snippet, hint in findings:
             print(f"{rel}:{number}: [{rule}] {snippet}")
             print(f"    {hint}")
