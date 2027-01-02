@@ -3,9 +3,18 @@
 
 Usage:
     python3 code/course/a11y_check.py [--site _site] [--warn-only] [--skip GLOB]
+    python3 code/course/a11y_check.py --pages [_pages]
 
 --skip GLOB skips files whose path below --site matches the glob (fnmatch);
 repeat --skip for several patterns. Skipped files are not checked or counted.
+
+--pages checks the source markdown instead of the built site, for the two faults a
+built page cannot show:
+
+  liquid-in-deck  Liquid in a LiaScript deck (_pages/Activities), which is served
+                  raw to the viewer, so {{ site. ... }} and {% ... %} never fill in
+  raw-markup      LiaScript quiz markup on a page Jekyll renders and no viewer opens,
+                  which prints as text and shows the answer
 
 It reads every .html file and reports the WCAG problems that can be found without a browser,
 using only the standard library. It does not replace a WAVE or axe pass in a browser; it
@@ -29,10 +38,16 @@ exits 0, which is how a parent runs the check until its pages pass.
 import argparse
 import fnmatch
 import os
+import re
 import sys
 from html.parser import HTMLParser
 
 SKIP = {"files", "assets", "code", "viz", "node_modules"}
+PAGES = "_pages"
+DECK_DIR = "Activities"
+LIQUID_IN_DECK = re.compile(r"\{\{ *site\.|\{%")
+RAW_MARKUP = re.compile(
+    r"^\s*(\[\( ?\)\]|\[\(X\)\]|\[\[ ?\]\]|\[\[X\]\]|\[\[___|@Pyodide\.eval|@LIA\b)")
 FIELDS = {"input", "select", "textarea"}
 NO_LABEL_TYPES = {"hidden", "submit", "button", "reset", "image"}
 
@@ -161,14 +176,55 @@ def html_files(site):
                 yield os.path.join(folder, name)
 
 
+def check_pages(root="."):
+    """Source checks the built site cannot show: Liquid in a deck, raw markup on a page."""
+    findings = []
+    base = os.path.join(root, PAGES)
+    for folder, dirs, files in os.walk(base):
+        dirs[:] = sorted(d for d in dirs if d not in SKIP)
+        for name in sorted(files):
+            if not name.endswith(".md"):
+                continue
+            path = os.path.join(folder, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            lines = open(path, encoding="utf-8", errors="replace").read().split("\n")
+            deck = rel.startswith(f"{PAGES}/{DECK_DIR}/") or (bool(lines) and lines[0].strip() == "<!--")
+            in_fence = False
+            for number, line in enumerate(lines, 1):
+                if line.strip().startswith("```"):
+                    in_fence = not in_fence
+                    continue
+                if in_fence:
+                    continue
+                if deck and LIQUID_IN_DECK.search(line):
+                    findings.append((rel, number, "liquid-in-deck", line.strip()[:70],
+                                     "A deck is served raw to the viewer, so Liquid is never filled in. "
+                                     "Use the full https://www.billmongan.com/Ursinus-<COURSE>/... link."))
+                elif not deck and RAW_MARKUP.match(line):
+                    findings.append((rel, number, "raw-markup", line.strip()[:70],
+                                     "Jekyll renders this page and no viewer opens it, so the LiaScript "
+                                     "markup prints as text and shows the answer. Use a question, lettered "
+                                     "options and a <details> answer."))
+    return findings
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--site", default="_site", help="built site folder (default _site)")
+    parser.add_argument("--pages", action="store_true",
+                        help="check the _pages source for deck Liquid and raw LiaScript markup")
     parser.add_argument("--warn-only", action="store_true", help="report problems but exit 0")
     parser.add_argument("--skip", action="append", default=[], metavar="GLOB",
                         help="skip files whose path below --site matches GLOB (fnmatch); "
                              "repeat for more patterns")
     args = parser.parse_args(argv)
+    if args.pages:
+        findings = check_pages(".")
+        for rel, number, rule, snippet, hint in findings:
+            print(f"{rel}:{number}: [{rule}] {snippet}")
+            print(f"    {hint}")
+        print(f"a11y_check: {len(findings)} source problem(s) under {PAGES}")
+        return 1 if findings else 0
     if not os.path.isdir(args.site):
         print(f"a11y_check: {args.site} is not a folder; build the site first", file=sys.stderr)
         return 2
