@@ -211,7 +211,7 @@ def check_pages(root="."):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--site", default="_site", help="built site folder (default _site)")
-    parser.add_argument("--pages", metavar="FOLDER", nargs="?", const=PAGES, default=None,
+    parser.add_argument("--pages", action="store_true",
                         help="check the _pages source for deck Liquid and raw LiaScript markup")
     parser.add_argument("--warn-only", action="store_true", help="report problems but exit 0")
     parser.add_argument("--skip", action="append", default=[], metavar="GLOB",
@@ -219,11 +219,11 @@ def main(argv=None):
                              "repeat for more patterns")
     args = parser.parse_args(argv)
     if args.pages:
-        findings = check_pages(args.pages)
+        findings = check_pages(".")
         for rel, number, rule, snippet, hint in findings:
             print(f"{rel}:{number}: [{rule}] {snippet}")
             print(f"    {hint}")
-        print(f"a11y_check: {len(findings)} source problem(s) in {args.pages}")
+        print(f"a11y_check: {len(findings)} source problem(s) under {PAGES}")
         return 1 if findings else 0
     if not os.path.isdir(args.site):
         print(f"a11y_check: {args.site} is not a folder; build the site first", file=sys.stderr)
